@@ -266,6 +266,7 @@ try {
   // ============ Szenario D — Darstellung (Hell/Dunkel) ============
   {
     const ctx = await browser.newContext({ viewport: { width: 420, height: 900 }, colorScheme: 'light' });
+    await mockFn(ctx);
     const page = await ctx.newPage();
     await page.goto(base, { waitUntil: 'load' });
     await page.waitForTimeout(2600);
@@ -717,6 +718,107 @@ try {
     await page.waitForTimeout(500);
     check('‹ im Scanner führt zur Hauptseite (Setup)', await page.$('#c') !== null);
     await ctx.close();
+  }
+
+  // ============ Szenario S — Kamera: Schleife, Streams, Meldungen (simuliert) ============
+  {
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+    const offen = [{ geraet_inventarnummer: '999888777666', zaehlerstand_start: 1000 }];
+    // Simulierte Kamera: __k.bild = Code vor der Linse, __k.foto = Code im Foto.
+    const starte = async (cfg = {}) => {
+      const ctx = await browser.newContext({ viewport: { width: 420, height: 900 } });
+      await mockFn(ctx, { offen });
+      await ctx.addInitScript(() => {
+        const k = window.__k = { bild: null, foto: null, lesungen: 0, streams: [], toasts: [], vib: [] };
+        Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: async () => {
+          await new Promise(r => setTimeout(r, 60));
+          const cv = document.createElement('canvas'); cv.width = 320; cv.height = 240;
+          const g = cv.getContext('2d'); let n = 0;
+          setInterval(() => { g.fillStyle = n++ % 2 ? '#333' : '#444'; g.fillRect(0, 0, 320, 240); }, 50);
+          const s = cv.captureStream(20); k.streams.push(s); return s;
+        } } });
+        navigator.vibrate = m => { k.vib.push(String(m)); return true; };
+        window.BarcodeDetector = class {
+          static async getSupportedFormats() { return ['code_128']; }
+          async detect(q) {
+            const live = q instanceof HTMLVideoElement; if (live) k.lesungen++;
+            const c = live ? k.bild : k.foto; return c ? [{ rawValue: c }] : [];
+          }
+        };
+        document.addEventListener('DOMContentLoaded', () => { const t = document.getElementById('toast');
+          new MutationObserver(() => k.toasts.push(t.textContent)).observe(t, { childList: true }); });
+      });
+      const page = await ctx.newPage();
+      await page.goto(base, { waitUntil: 'load' });
+      await page.waitForTimeout(2600);
+      await setup(page, cfg);
+      await onScanScreen(page);
+      await page.waitForTimeout(1000);
+      return { ctx, page };
+    };
+    const zeige = (page, c) => page.evaluate(c => { __k.bild = c; }, c);
+    const liest = async page => { const a = await page.evaluate(() => __k.lesungen);
+      await page.waitForTimeout(1000); return (await page.evaluate(() => __k.lesungen)) - a; };
+    const aktiv = page => page.evaluate(() => __k.streams.filter(s => s.getTracks().some(t => t.readyState === 'live')).length);
+    const toasts = (page, t) => page.evaluate(t => __k.toasts.filter(x => x.startsWith(t)).length, t);
+    const fehlVib = page => page.evaluate(() => __k.vib.filter(v => v === '90,80,90').length);
+    const foto = async (page, code) => {
+      await page.evaluate(c => { __k.foto = c; }, code);
+      const [fc] = await Promise.all([page.waitForEvent('filechooser'), page.click('text=Barcode vom Foto')]);
+      await fc.setFiles({ name: 'etikett.png', mimeType: 'image/png', buffer: png });
+    };
+
+    { // Aufbau: speichern, dann dasselbe Gerät noch einmal vor der Kamera
+      const { ctx, page } = await starte();
+      await zeige(page, 'ABC-1'); await page.waitForTimeout(600);
+      check('Kamera: liest nach stumm verworfenem Code weiter', await liest(page) >= 3);
+      await zeige(page, '123456789012'); await page.waitForSelector('.typen'); await zeige(page, null);
+      await page.click('.typen button:has-text("Kondenstrockner")');
+      await page.click('.pad button:has-text("5")');
+      await page.click('text=Speichern'); await page.waitForTimeout(1200);
+      check('Kamera: keine falsche Fehlermeldung nach dem Speichern', (await page.$eval('#camerr', e => e.textContent.trim())) === '');
+      check('Kamera: genau 1 Stream nach dem Speichern', await aktiv(page) === 1);
+      const tempo = await liest(page);
+      check('Kamera: genau eine Leseschleife nach dem Speichern', tempo >= 3 && tempo <= 6);
+
+      await zeige(page, '123456789012'); await page.waitForTimeout(3500);
+      check('Doppel-Scan im Bild: nur 1 Toast', await toasts(page, 'Schon erfasst') === 1);
+      check('Doppel-Scan im Bild: Fehlersignal vibriert nur 1x', await fehlVib(page) === 1);
+      check('Kamera: liest nach Doppel-Scan weiter', await liest(page) >= 3);
+      await zeige(page, null); await page.waitForTimeout(2900);
+      await zeige(page, '123456789012'); await page.waitForTimeout(600);
+      check('Doppel-Scan: meldet sich nach 2,5 s Pause wieder', await toasts(page, 'Schon erfasst') === 2);
+
+      await zeige(page, '222333444555');
+      check('Kamera: neues Gerät nach Doppel-Scan wird angenommen', !!await page.waitForSelector('.typen', { timeout: 3000 }).catch(() => null));
+      await zeige(page, null);
+      await page.click('.back'); await page.waitForTimeout(800);
+
+      // Handy hat die Kamera im Hintergrund beendet → beim nächsten Zeichnen neu anfordern
+      const vorher = await page.evaluate(() => { __k.streams.at(-1).getTracks().forEach(t => t.stop()); return __k.streams.length; });
+      await page.evaluate(() => render()); await page.waitForTimeout(1000);
+      check('Kamera: beendeter Stream wird neu angefordert', await page.evaluate(() => __k.streams.length) === vorher + 1 && await aktiv(page) === 1 && await liest(page) >= 3);
+      await page.evaluate(() => render()); await page.waitForTimeout(600);
+      check('Kamera: lebender Stream wird weiterverwendet', await page.evaluate(() => __k.streams.length) === vorher + 1 && await liest(page) >= 3);
+
+      await page.click('button:has-text("Liste")'); await page.waitForTimeout(600);
+      check('Kamera: in der Liste aus', await aktiv(page) === 0);
+      await page.evaluate(() => { go('scan'); go('liste'); }); await page.waitForTimeout(600);
+      check('Kamera: aus, wenn der Scanner schon beim Start verlassen wird', await aktiv(page) === 0);
+      await ctx.close();
+    }
+    { // Abbau: Gerät aus fremdem Projekt, live und per Foto
+      const { ctx, page } = await starte({ modus: 'abbau' });
+      await zeige(page, '111111111111'); await page.waitForTimeout(600); await zeige(page, null);
+      check('Fremdes Projekt: gemeldet, Kamera liest weiter', await toasts(page, 'Gehört nicht') === 1 && await liest(page) >= 3);
+      await foto(page, '111111111111'); await page.waitForTimeout(1200);
+      check('Foto abgelehnt: Meldung trotz Sperre der Live-Kamera', await toasts(page, 'Gehört nicht') === 2);
+      check('Foto abgelehnt: Kamera läuft wieder', await aktiv(page) === 1 && await liest(page) >= 3);
+      const vorher = await page.evaluate(() => __k.streams.length);
+      await foto(page, '999888777666'); await page.waitForSelector('.pad, .typen', { timeout: 3000 }); await page.waitForTimeout(400);
+      check('Foto angenommen: Kamera startet nicht noch einmal', await page.evaluate(() => __k.streams.length) === vorher && await aktiv(page) === 0);
+      await ctx.close();
+    }
   }
 } catch (e) {
   check('Testlauf ohne unerwartete Ausnahme', false);
