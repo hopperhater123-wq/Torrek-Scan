@@ -1,13 +1,14 @@
 // Torrek Scan — Service Worker
 // Cache-Version bei JEDER Änderung an index.html hochzählen,
 // sonst servieren installierte Geräte die alte Fassung.
-const CACHE = "torrek-scan-v24";
+const CACHE = "torrek-scan-v25";
 const DATEIEN = [
   "./",
   "./index.html",
   "./manifest.webmanifest",
   "./icon.svg",
   "./motion.js",
+  "./figur.webp",
   "./vendor/fonts/inter-var-subset.woff2",
   "./vendor/fonts/jetbrains-mono-medium-subset.woff2",
   "./vendor/fonts/jetbrains-mono-bold-subset.woff2",

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="theme-color" content="#ECEDF0">
+<meta name="theme-color" content="#D3D5DA">
 <meta name="apple-mobile-web-app-title" content="Torrek Scan">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg">
@@ -29,16 +29,21 @@
 :root{
   color-scheme:light;
   --bg:#ECEDF0; --card:#FFFFFF; --ink:#141417; --aufink:#FFFFFF;
-  --muted:#5C5C64;                         /* AA auf Karte und Grund */
+  --muted:#4E4E56;                         /* AA auf Karte und Studiogrund */
   --line:rgba(20,20,23,.1); --line2:rgba(20,20,23,.55);
   --lime:#C4F033; --auflime:#141417;       /* Lime nur als Fläche, nie als Schrift auf Weiß */
   --amber:#E8A33D; --coral:#E5484D;
-  --punkt:rgba(20,20,23,.13);
+  --punkt:rgba(20,20,23,.13); --kopf:#D3D5DA;
   --sc:0 1px 2px rgba(20,20,23,.05),0 10px 28px -16px rgba(20,20,23,.22);
   --sc2:0 2px 4px rgba(20,20,23,.06),0 24px 48px -24px rgba(20,20,23,.32);
   /* Diese drei Namen stehen auch in den Vorlagen im JS (als Schriftfarbe). */
-  --acid:#456600; --cyan:var(--amber); --rot:#B9222A;
+  --acid:#456600; --cyan:var(--amber); --rot:#A51B23;
   --r:20px; --r2:16px;
+  /* Studio aus dem Intro-Film: Wand, Lichtkante, Boden. Buchstaben und
+     Hauptknöpfe glänzen schwarz und stehen auf lime-grünem Licht. */
+  --studio:linear-gradient(#D0D2D8 0,#E3E4E8 34%,#F0F1F3 58%,#FAFAFB 66%,#EDEEF1 78%,#DADBE1 100%);
+  --kante1:#5A5B63; --kante2:#3A3B41; --kante3:#242529; --schein:rgba(150,205,0,.75);
+  --glanz:linear-gradient(#3B3C42 0,#1C1C20 46%,#0C0C0E 54%,#141417 100%);
   --mono:"JetBrains Mono","SFMono-Regular",Consolas,"Liberation Mono",Menlo,monospace;
   --sans:"Inter",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
   --federn:cubic-bezier(.34,1.5,.5,1);
@@ -50,9 +55,12 @@
   --bg:#090B0D; --card:#17191C; --ink:#F4F5F7; --aufink:#141417;
   --muted:#A5A7AE;
   --line:rgba(255,255,255,.12); --line2:rgba(255,255,255,.5);
-  --punkt:rgba(255,255,255,.13);
+  --punkt:rgba(255,255,255,.13); --kopf:#0D0E11;
   --sc:0 1px 2px rgba(0,0,0,.4); --sc2:0 20px 44px -24px rgba(0,0,0,.9);
   --acid:#C4F033; --rot:#FF8B87;
+  --studio:linear-gradient(#0B0C0F 0,#14161A 40%,#1E2126 62%,#24272C 67%,#15171A 80%,#090B0D 100%);
+  --kante1:#8E9098; --kante2:#63656C; --kante3:#3F4147; --schein:rgba(196,240,51,.6);
+  --glanz:linear-gradient(#FFFFFF 0,#E9EAEE 46%,#D3D5DB 54%,#E4E5EA 100%);
 }
 
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
@@ -62,16 +70,15 @@ body{
   font-family:var(--sans);-webkit-font-smoothing:antialiased;overscroll-behavior:none;
 }
 
-/* ── Parallax-Ebenen: Punktraster und Wortmarke, nur im Setup ── */
-#glow,#wz{display:none}
-body:has(#c) #glow,body:has(#c) #wz{display:block}
-#glow{position:fixed;inset:-20% -10%;z-index:0;pointer-events:none;will-change:transform;
-  background:radial-gradient(circle,var(--punkt) 1.3px,transparent 1.7px) 0 0/16px 16px;
-  -webkit-mask-image:radial-gradient(30rem 22rem at 84% 24%,#000,transparent 72%);
-  mask-image:radial-gradient(30rem 22rem at 84% 24%,#000,transparent 72%)}
-#wz{position:fixed;top:9%;right:-14px;z-index:0;pointer-events:none;will-change:transform;
-  writing-mode:vertical-rl;font-weight:800;font-size:clamp(90px,26vw,150px);
-  letter-spacing:-.03em;line-height:1;color:var(--ink);opacity:.035;user-select:none}
+/* ── Studio-Hintergrund auf allen Screens, steht fest hinter dem Inhalt ── */
+#wz{display:none}
+#glow{position:fixed;inset:0;z-index:0;pointer-events:none;transform:none!important;background:var(--studio)}
+/* Die Figur aus dem Intro begrüßt auf dem Startbildschirm */
+#app{position:relative}
+#app:has(#c)::before{content:"";position:absolute;right:2px;top:8px;width:74px;height:calc(104px + 1.96*clamp(42px,13vw,58px));pointer-events:none;
+  background:url("figur.webp") 50% 100%/contain no-repeat;
+  filter:drop-shadow(0 7px 5px rgba(20,20,23,.28)) drop-shadow(0 0 9px var(--schein))}
+#app:has(#c)>.sub{max-width:calc(100% - 100px);min-height:3em}
 
 .wrap{position:relative;z-index:1;max-width:520px;margin:0 auto;
   padding:env(safe-area-inset-top) 16px calc(env(safe-area-inset-bottom) + 28px)}
@@ -85,7 +92,7 @@ button:focus-visible,input:focus-visible,.photo:focus-visible{outline:3px solid 
 /* ── Kopfzeile ───────────────────────────────────────────── */
 .bar{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:8px;
   height:76px;margin:0 -16px;padding:0 16px;isolation:isolate}
-.bar::before{content:"";position:absolute;inset:0;z-index:-1;background:var(--bg);
+.bar::before{content:"";position:absolute;inset:0;z-index:-1;background:var(--kopf);
   border-bottom:1px solid var(--line);transform-origin:50% 0;transition:transform .25s var(--weich)}
 .bar>*{transition:transform .25s var(--weich)}
 .crumb{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
@@ -95,7 +102,7 @@ button:focus-visible,input:focus-visible,.photo:focus-visible{outline:3px solid 
   font-size:26px;line-height:1;display:grid;place-items:center;transform-origin:0 50%}
 .back:active{transform:scale(.92)}
 .pill{flex:none;margin-left:auto;font-family:var(--mono);font-size:12px;font-weight:700;
-  padding:7px 11px;border-radius:99px;background:var(--ink);color:var(--aufink)}
+  padding:7px 11px;border-radius:99px;background:var(--glanz);color:var(--aufink)}
 .pill.ab{background:var(--lime);color:var(--auflime)}
 .net{flex:none;font-family:var(--mono);font-size:12px;font-weight:500;padding:7px 11px;
   border:1px solid var(--line);border-radius:99px;background:var(--card);color:var(--ink);
@@ -118,8 +125,12 @@ button:focus-visible,input:focus-visible,.photo:focus-visible{outline:3px solid 
 
 /* ── Typo ────────────────────────────────────────────────── */
 h1{font-size:clamp(46px,14vw,64px);line-height:.98;letter-spacing:-.055em;font-weight:800;margin:22px 0 0}
-h1 em{display:table;font-style:normal;background:var(--lime);color:var(--auflime);
-  padding:0 .16em .07em .1em;margin-left:-.04em;border-radius:.2em}
+h1 em{display:table;font-style:normal}
+/* 3D-Buchstaben wie im Film: Kante nach rechts unten, darunter Lime-Licht */
+#app:has(#c) h1,.marke{text-transform:uppercase;letter-spacing:-.035em;
+  text-shadow:1px 1px 0 #8B8C95,2px 2px 0 var(--kante1),3px 3px 0 var(--kante1),
+    4px 9px 12px rgba(20,20,23,.25),3px 11px 20px var(--schein)}
+#app:has(#c) h1{font-size:clamp(42px,13vw,58px)}
 #app h1[style*="22px"],#app h1[style*="21px"]{font-size:30px!important;line-height:1.1;letter-spacing:-.04em}
 #app h1[style*="16px"]{font-size:20px!important;letter-spacing:-.02em;margin:24px 0 12px!important}
 .sub{color:var(--muted);font-size:16px;line-height:1.5;margin:14px 0 24px;max-width:40ch}
@@ -135,7 +146,7 @@ input[type=text]:focus{outline:3px solid var(--ink);outline-offset:-1px}
   border:1px solid var(--line);border-radius:var(--r);background:var(--card);box-shadow:var(--sc)}
 .seg button{min-height:52px;border:0;border-radius:var(--r2);background:transparent;
   font-size:16px;font-weight:600;color:var(--muted);transition:transform .25s var(--federn)}
-.seg button[aria-pressed=true]{background:var(--ink);color:var(--aufink)}
+.seg button[aria-pressed=true]{background:var(--glanz);color:var(--aufink);box-shadow:inset 0 1px 0 rgba(255,255,255,.3),0 5px 12px -5px var(--schein)}
 .seg button:active{transform:scale(.95)}
 
 /* Hauptknopf schwarz, Nebenwege weiß. --mx/--my: Magnet (motion.js). */
@@ -143,11 +154,12 @@ input[type=text]:focus{outline:3px solid var(--ink);outline-offset:-1px}
   border-radius:var(--r);font-size:17px;font-weight:700;letter-spacing:-.01em;line-height:1.25;
   display:flex;align-items:center;justify-content:center;gap:10px;text-align:center;
   transform:translate(var(--mx,0px),var(--my,0px));transition:transform .32s var(--federn)}
-.btn.go,.btn.primary{min-height:66px;background:var(--ink);color:var(--aufink);box-shadow:var(--sc2)}
+.btn.go,.btn.primary{min-height:66px;background:var(--glanz);color:var(--aufink);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.35),inset 0 -2px 0 rgba(0,0,0,.45),0 3px 0 var(--kante3),0 12px 22px -8px var(--schein)}
 .btn.go::before{content:"";width:9px;height:9px;border-radius:50%;background:var(--lime);flex:none}
 :root[data-theme="dark"] .btn.go::before{background:#5DA21C}
 /* Zwei Hauptwege auf einem Screen: der zweite tritt zurück */
-.btn.go~.btn.primary{background:var(--card);color:var(--ink);border:2px solid var(--ink);box-shadow:none}
+.btn.go~.btn.primary:not(:disabled){background:var(--card);color:var(--ink);border:2px solid var(--ink);box-shadow:none}
 .btn.ghost{background:var(--card);border-color:var(--line);color:var(--ink);box-shadow:var(--sc);
   font-size:16px;font-weight:600}
 .btn:active:not(:disabled){transform:translate(var(--mx,0px),var(--my,0px)) scale(.95);transition-duration:.08s}
@@ -172,7 +184,8 @@ video{width:100%;height:100%;object-fit:cover;display:block}
   background-repeat:no-repeat}
 .stage.hit .reticle div{--e:var(--lime);transform:scale(.93)}
 .scanline{position:absolute;z-index:3;left:14%;right:14%;top:50%;height:3px;margin-top:-1.5px;
-  border-radius:3px;background:var(--lime);pointer-events:none}
+  border-radius:3px;background:var(--lime);pointer-events:none;
+  box-shadow:0 0 14px 3px rgba(196,240,51,.55),0 0 46px 14px rgba(196,240,51,.22)}
 .scancap{font-size:14px;font-weight:500;color:var(--muted);text-align:center;margin:0 0 4px}
 
 /* Scan-Screen: alles in Daumenreichweite, ohne zu scrollen */
@@ -203,6 +216,8 @@ button.chip:active{transform:scale(.95)}
 .num{font-family:var(--mono);font-size:68px;font-weight:700;line-height:1.1;color:var(--ink);
   text-align:center;min-height:75px;margin-top:4px;letter-spacing:-.05em;word-break:break-all}
 .num:has(d:nth-of-type(7)){font-size:50px;line-height:75px}
+.num,.total .big{text-shadow:1px 1px 0 var(--kante1),2px 2px 0 var(--kante1),2px 10px 18px var(--schein)}
+.num .cur,.total .big span{text-shadow:none}
 .num d{display:inline-block}
 .num d:last-child{animation:ziffer .18s var(--federn) backwards}
 @keyframes ziffer{from{opacity:0;transform:translateY(-9px) scale(.7)}to{opacity:1;transform:none}}
@@ -338,7 +353,7 @@ input[type=file]{display:none}
 #intro{position:fixed;inset:0;z-index:60;display:flex;flex-direction:column;
   align-items:center;justify-content:center;gap:22px}
 #intro::before,#intro::after{content:"";position:absolute;left:0;right:0;height:50.3%;z-index:-1;
-  background:radial-gradient(circle,var(--punkt) 1.3px,transparent 1.7px) 50% 0/16px 16px,var(--bg)}
+  background:radial-gradient(circle,var(--punkt) 1.3px,transparent 1.7px) 50% 0/16px 16px,var(--kopf)}
 #intro::before{top:0}
 #intro::after{bottom:0}
 #intro.weg .bc,#intro.weg .marke,#intro.weg .untermarke{animation:inhaltWeg .22s var(--weich) forwards}
@@ -350,7 +365,6 @@ input[type=file]{display:none}
 @keyframes vorhangUnten{to{transform:translateY(101%)}}
 .marke{font-size:42px;font-weight:800;letter-spacing:-.055em;line-height:1.1;color:var(--ink);
   opacity:0;animation:markeAuf .75s var(--buehne) .5s forwards}
-.marke span{background:var(--lime);color:var(--auflime);padding:0 .14em .05em;border-radius:.2em}
 @keyframes markeAuf{from{opacity:0;clip-path:inset(0 0 100% 0);transform:translateY(20px)}
   to{opacity:1;clip-path:inset(-10% -5% -10% -5%);transform:none}}
 .untermarke{font-size:15px;font-weight:500;color:var(--muted);
@@ -365,7 +379,7 @@ input[type=file]{display:none}
 @keyframes bar{to{transform:scaleY(1)}}
 @keyframes lz{0%{opacity:0;transform:translateY(-8px)}25%{opacity:1}75%{opacity:1}100%{opacity:0;transform:translateY(62px)}}
 
-/* Film-Intro: einmal am Tag statt des kurzen Vorhangs. Hintergrund = Studiograu
+/* Film-Intro bei jedem Laden der Seite. Hintergrund = Studiograu
    des Films, die Kanten laufen weich aus (Handys sind höher als 9:16). */
 #intro video,#intro .skip{display:none}
 #intro.film .bc,#intro.film .marke,#intro.film .untermarke{display:none}
@@ -402,7 +416,7 @@ dialog input[type=text],.mv-dlg input[type=text]{font-size:22px;font-weight:700;
 .dlgrow{display:flex;gap:10px}
 .dlgrow .btn{margin:0;flex:1 1 0;min-width:0;min-height:60px;padding:10px 12px;font-size:16px}
 .dlgrow .btn.go::before{display:none}
-.btn.gefahr{background:#B9222A;color:#fff}
+.btn.go.gefahr,.btn.gefahr{background:#B9222A;color:#fff;box-shadow:inset 0 1px 0 rgba(255,255,255,.3),0 3px 0 #7C141A}
 dialog[open]{animation:dlgAuf .3s var(--federn)}
 dialog[open]::backdrop{animation:dlgGrund .2s var(--weich)}
 @keyframes dlgAuf{from{opacity:0;clip-path:inset(12% 6% 12% 6% round 28px);transform:translateY(18px) scale(.96)}
@@ -513,7 +527,7 @@ function applyTheme(){
   const pref=themePref();
   const dunkel = pref==="dark" || (pref==="auto" && matchMedia("(prefers-color-scheme: dark)").matches);
   document.documentElement.dataset.theme = dunkel?"dark":"light";
-  const m=document.querySelector('meta[name=theme-color]'); if(m) m.content = dunkel?"#090B0D":"#EFF1EC";
+  const m=document.querySelector('meta[name=theme-color]'); if(m) m.content = dunkel?"#0D0E11":"#D3D5DA";
 }
 function setTheme(p){ try{localStorage.setItem(THEMEKEY,p)}catch(e){} sichereSetupFelder(); applyTheme(); render(); }
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change",()=>{ if(themePref()==="auto") applyTheme(); });
@@ -535,13 +549,11 @@ applyTheme();
     el.classList.add("weg");
     setTimeout(()=>{ if(v.src) URL.revokeObjectURL(v.src); el.remove(); },980);
   };
-  // Film nur beim ersten Öffnen am Tag, Antippen überspringt ihn. Ist er nicht
+  // Film bei jedem Laden, Antippen überspringt ihn. Ist er nicht
   // sofort da (erstes Mal, kein Netz, Stromsparmodus), kommt der kurze Vorhang.
-  const v=el.querySelector("video"), FILMKEY="torrek-scan.film", datum=new Date().toDateString();
-  let gesehen=true, offen=true;
-  try{ gesehen=localStorage.getItem(FILMKEY)===datum; }catch(e){}
+  const v=el.querySelector("video");
+  let offen=true;
   const kurz=()=>{ if(!offen) return; offen=false; el.classList.remove("film"); setTimeout(raus,1850); };
-  if(gesehen){ kurz(); return; }
   el.classList.add("film");
   el.onclick=()=>{ offen=false; raus(); };
   v.onended=raus;
@@ -553,7 +565,6 @@ applyTheme();
     return v.play().then(()=>{
       if(!offen) return;
       offen=false; setTimeout(raus,8000);               // Notausgang, falls der Film hängt
-      try{ localStorage.setItem(FILMKEY,datum); }catch(e){}
     });
   }).catch(kurz);
 })();
