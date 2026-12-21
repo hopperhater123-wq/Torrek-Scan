@@ -1,7 +1,7 @@
 // Torrek Scan — Service Worker
 // Cache-Version bei JEDER Änderung an index.html hochzählen,
 // sonst servieren installierte Geräte die alte Fassung.
-const CACHE = "torrek-scan-v23";
+const CACHE = "torrek-scan-v24";
 const DATEIEN = [
   "./",
   "./index.html",
@@ -16,7 +16,9 @@ const DATEIEN = [
 ];
 
 self.addEventListener("install", e => {
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(DATEIEN)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then(c => c.addAll(DATEIEN)
+    // Intro-Film ist Zugabe: fehlt er, bleibt die App trotzdem offline-fähig.
+    .then(() => c.add("./intro.mp4").catch(() => {}))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener("activate", e => {

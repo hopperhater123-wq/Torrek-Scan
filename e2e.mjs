@@ -20,7 +20,7 @@ const ROOT = dirname(fileURLToPath(import.meta.url));
 const EXE = process.env.CHROMIUM_PATH || '/opt/pw-browsers/chromium';
 const MIME = { '.html':'text/html', '.js':'text/javascript', '.mjs':'text/javascript',
   '.json':'application/json', '.webmanifest':'application/manifest+json',
-  '.svg':'image/svg+xml', '.css':'text/css' };
+  '.svg':'image/svg+xml', '.css':'text/css', '.mp4':'video/mp4' };
 
 const results = [];
 const check = (name, cond) => { results.push([name, !!cond]); console.log(`${cond ? 'PASS' : 'FAIL'}  ${name}`); };
@@ -43,6 +43,14 @@ const base = `http://127.0.0.1:${server.address().port}/`;
 
 const browser = await chromium.launch({ executablePath: EXE, headless: true,
   ignoreDefaultArgs: ['--headless=old'], args: ['--no-sandbox', '--headless=new'] });
+
+// Intro-Film gilt in allen Szenarien als heute schon gesehen, außer mit { film: true }.
+const neuerKontext = browser.newContext.bind(browser);
+browser.newContext = async ({ film = false, ...opt } = {}) => {
+  const ctx = await neuerKontext(opt);
+  if (!film) await ctx.addInitScript(() => { try { localStorage.setItem('torrek-scan.film', new Date().toDateString()); } catch {} });
+  return ctx;
+};
 
 // Mock-Antworten der Edge Function je nach aktion.
 async function mockFn(ctx, { offen = [] } = {}) {
@@ -820,6 +828,40 @@ try {
       await ctx.close();
     }
   }
+  // ============ Szenario T — Intro-Film: einmal am Tag, überspringbar, nie im Weg ============
+  {
+    // Test-Chromium kann evtl. kein H.264: Abspielen wird simuliert, Ende von Hand ausgelöst.
+    const starte = async spielbar => {
+      const ctx = await browser.newContext({ viewport: { width: 420, height: 900 }, film: true });
+      await mockFn(ctx);
+      await ctx.addInitScript(ok => { HTMLMediaElement.prototype.play = () => ok ? Promise.resolve() : Promise.reject(new Error('NotAllowed')); }, spielbar);
+      const page = await ctx.newPage();
+      await page.goto(base, { waitUntil: 'load' });
+      return { ctx, page };
+    };
+    const da = page => page.$('#intro').then(Boolean);
+    {
+      const { ctx, page } = await starte(true);
+      await page.waitForTimeout(2600);
+      check('Film: läuft beim ersten Öffnen am Tag', await page.evaluate(() => { const i = document.getElementById('intro'); return !!i && i.classList.contains('film') && !i.classList.contains('weg'); }));
+      await page.click('#intro'); await page.waitForTimeout(1200);
+      check('Film: Antippen überspringt, App ist bedienbar', !await da(page) && await page.$('#c') !== null);
+      await page.reload(); await page.waitForTimeout(400);
+      check('Film: beim zweiten Öffnen am Tag nur der kurze Vorhang', await page.evaluate(() => !document.getElementById('intro').classList.contains('film')));
+      await page.evaluate(() => localStorage.removeItem('torrek-scan.film'));
+      await page.reload(); await page.waitForTimeout(600);
+      await page.evaluate(() => document.querySelector('#intro video').dispatchEvent(new Event('ended'))); await page.waitForTimeout(1200);
+      check('Film: nach dem Ende geht die App auf', !await da(page));
+      await ctx.close();
+    }
+    {
+      const { ctx, page } = await starte(false);
+      await page.waitForTimeout(3400);
+      check('Film: nicht abspielbar → kurzer Vorhang, App startet', !await da(page));
+      await ctx.close();
+    }
+  }
+
 } catch (e) {
   check('Testlauf ohne unerwartete Ausnahme', false);
   console.error('\nAusnahme:', e && e.message);

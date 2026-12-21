@@ -365,6 +365,18 @@ input[type=file]{display:none}
 @keyframes bar{to{transform:scaleY(1)}}
 @keyframes lz{0%{opacity:0;transform:translateY(-8px)}25%{opacity:1}75%{opacity:1}100%{opacity:0;transform:translateY(62px)}}
 
+/* Film-Intro: einmal am Tag statt des kurzen Vorhangs. Hintergrund = Studiograu
+   des Films, die Kanten laufen weich aus (Handys sind höher als 9:16). */
+#intro video,#intro .skip{display:none}
+#intro.film .bc,#intro.film .marke,#intro.film .untermarke{display:none}
+#intro.film::before,#intro.film::after{background:#B2B4BC}
+#intro.film video{display:block;height:min(100dvh,177.78vw);aspect-ratio:9/16;
+  -webkit-mask:linear-gradient(transparent,#000 9%,#000 91%,transparent);
+  mask:linear-gradient(transparent,#000 9%,#000 91%,transparent)}
+#intro.film .skip{display:block;position:absolute;left:0;right:0;text-align:center;
+  bottom:calc(env(safe-area-inset-bottom) + 28px);font-size:15px;font-weight:600;color:#141417}
+#intro.film.weg video,#intro.film.weg .skip{animation:inhaltWeg .22s var(--weich) forwards}
+
 /* ── Treffer + Toast ─────────────────────────────────────── */
 #blitz{position:fixed;inset:0;pointer-events:none;z-index:50;opacity:0;
   background:radial-gradient(circle at 50% 36%,rgba(196,240,51,.75),rgba(196,240,51,.2) 60%,transparent 82%)}
@@ -444,7 +456,7 @@ dialog[open]::backdrop{animation:dlgGrund .2s var(--weich)}
 </head>
 <body>
 <div id="glow" aria-hidden="true"></div><div id="wz" aria-hidden="true">TORREK</div>
-<div id="intro"><div class="bc"><div class="laserlinie"></div></div><div class="marke">Torrek <span>Scan</span></div><div class="untermarke">Geräte und Zählerstände</div></div>
+<div id="intro"><div class="bc"><div class="laserlinie"></div></div><div class="marke">Torrek <span>Scan</span></div><div class="untermarke">Geräte und Zählerstände</div><video muted playsinline aria-hidden="true"></video><div class="skip">Antippen zum Überspringen</div></div>
 <div id="blitz"></div>
 <div id="toast" role="status" aria-live="polite"></div>
 
@@ -517,11 +529,33 @@ applyTheme();
     b.style.animationDelay=(i*22)+"ms";
     bc.appendChild(b);
   });
-  setTimeout(()=>{
+  const raus=()=>{
+    if(el.classList.contains("weg")) return;
     document.documentElement.classList.add("buehne");   // App tritt hinter dem Vorhang hervor
     el.classList.add("weg");
-    setTimeout(()=>el.remove(),980);
-  },1850);
+    setTimeout(()=>{ if(v.src) URL.revokeObjectURL(v.src); el.remove(); },980);
+  };
+  // Film nur beim ersten Öffnen am Tag, Antippen überspringt ihn. Ist er nicht
+  // sofort da (erstes Mal, kein Netz, Stromsparmodus), kommt der kurze Vorhang.
+  const v=el.querySelector("video"), FILMKEY="torrek-scan.film", datum=new Date().toDateString();
+  let gesehen=true, offen=true;
+  try{ gesehen=localStorage.getItem(FILMKEY)===datum; }catch(e){}
+  const kurz=()=>{ if(!offen) return; offen=false; el.classList.remove("film"); setTimeout(raus,1850); };
+  if(gesehen){ kurz(); return; }
+  el.classList.add("film");
+  el.onclick=()=>{ offen=false; raus(); };
+  v.onended=raus;
+  setTimeout(kurz,1200);
+  // Als Blob: Safari spielt Videos aus dem Service-Worker-Cache sonst nicht ab.
+  fetch("intro.mp4").then(r=>r.ok?r.blob():Promise.reject()).then(b=>{
+    if(!offen) return;
+    v.src=URL.createObjectURL(b);
+    return v.play().then(()=>{
+      if(!offen) return;
+      offen=false; setTimeout(raus,8000);               // Notausgang, falls der Film hängt
+      try{ localStorage.setItem(FILMKEY,datum); }catch(e){}
+    });
+  }).catch(kurz);
 })();
 
 /* ================= Offline-Speicher =================
