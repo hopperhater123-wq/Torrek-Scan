@@ -1,6 +1,6 @@
 # Third-Party-Hinweise / Third-Party Notices
 
-Torrek Scan bündelt unter `vendor/` zwei Open-Source-Bibliotheken, damit die App
+Torrek Scan bündelt unter `vendor/` zwei Open-Source-Bibliotheken und zwei Schriften, damit die App
 auch beim ersten Start komplett offline funktioniert. Beim Weiterverbreiten
 (öffentliches Repo, GitHub Pages) gelten deren Lizenzbedingungen — die
 vollständigen Lizenztexte stehen unten.
@@ -9,10 +9,16 @@ vollständigen Lizenztexte stehen unten.
 |---|---|---|---|
 | `@zxing/library` (ZXing für JS/TS) | 0.21.3 | MIT | https://github.com/zxing-js/library |
 | SheetJS Community Edition (`xlsx`) | 0.18.5 | Apache-2.0 | https://git.sheetjs.com/sheetjs/sheetjs |
+| Inter (Schrift) | 4.1.1 | OFL-1.1 | https://github.com/rsms/inter |
+| JetBrains Mono (Schrift) | 1.0.6 | OFL-1.1 | https://github.com/JetBrains/JetBrainsMono |
 
-Die Dateien unter `vendor/` sind unveränderte Minified-Builds der jeweiligen
+Die Bibliotheken unter `vendor/` sind unveränderte Minified-Builds der jeweiligen
 npm-Pakete (`@zxing/library@0.21.3` UMD-Bundle, `xlsx@0.18.5` `dist/xlsx.full.min.js`).
 Es wurden keine Änderungen am Bibliothekscode vorgenommen.
+
+Die Schriften unter `vendor/fonts/` sind auf die benötigten Zeichen reduziert (Subset)
+und als WOFF2 gespeichert. Lizenztexte: `vendor/fonts/OFL-Inter.txt` und
+`vendor/fonts/OFL-JetBrainsMono.txt`.
 
 ---
 
