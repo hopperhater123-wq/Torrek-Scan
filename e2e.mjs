@@ -978,6 +978,52 @@ try {
     await ctx.close();
   }
 
+  // ============ Szenario W — Einrichtungslink und QR ============
+  {
+    const neu = async (hash = '') => {
+      const ctx = await browser.newContext({ viewport: { width: 420, height: 900 } });
+      await ctx.route('**/functions/v1/**', async r => r.request().headers()['x-app-code'] === 'GE HEIM-1'
+        ? r.fulfill({ contentType: 'application/json', body: '{"typen":[],"bekannt":{},"offen":[]}' })
+        : r.fulfill({ status: 401, contentType: 'application/json', body: '{"fehler":"Zugangscode stimmt nicht"}' }));
+      const page = await ctx.newPage();
+      await page.goto(base + hash, { waitUntil: 'load' }); await page.waitForTimeout(2600);
+      return { ctx, page };
+    };
+    const feld = page => page.$('input[type="text"]#c').then(Boolean);
+    let link;
+    {
+      const { ctx, page } = await neu();
+      check('Zugang: erster Start ohne Code zeigt keine Fehlermeldung', await feld(page) && await page.$('.banner.red') === null);
+      await page.fill('#c', 'GE HEIM-1'); await page.fill('#p', 'P1'); await page.click('text=Loslegen'); await onScanScreen(page);
+      await page.click('.back'); await page.waitForTimeout(300);
+      check('Zugang: Feld verschwindet, wenn der Code stimmt', !await feld(page) && await page.$('.zugang') !== null);
+      await page.click('.zugang button'); check('Zugang: Code lässt sich ändern', await feld(page));
+      await page.click('text=Kollegen einrichten'); await page.waitForSelector('.qr svg');
+      link = await page.evaluate(() => einladung());
+      const gelesen = await page.evaluate(async () => { // QR rendern und mit dem Leser zurücklesen
+        const svg = document.querySelector('.qr svg').outerHTML.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="600"');
+        const img = new Image(); img.src = 'data:image/svg+xml,' + encodeURIComponent(svg); await img.decode();
+        const cv = document.createElement('canvas'); cv.width = cv.height = 700; const g = cv.getContext('2d');
+        g.fillStyle = '#fff'; g.fillRect(0, 0, 700, 700); g.drawImage(img, 50, 50, 600, 600);
+        const bild = new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(new ZXing.HTMLCanvasElementLuminanceSource(cv)));
+        return new ZXing.QRCodeReader().decode(bild).getText(); });
+      check('QR-Code: enthält genau den Einrichtungslink', gelesen === link);
+      await ctx.close();
+    }
+    {
+      const { ctx, page } = await neu(link.slice(link.indexOf('#')));
+      check('Link: richtet das Handy ohne Tippen ein', !await feld(page) && await page.evaluate(() => S.cfg.code) === 'GE HEIM-1');
+      check('Link: Code steht danach nicht mehr in der Adresse', !page.url().includes('code='));
+      check('Link: eingerichtete Kollegen können nicht weiter einladen', await page.$('text=Kollegen einrichten') === null);
+      await ctx.close();
+    }
+    {
+      const { ctx, page } = await neu('#code=ALT');
+      check('Link: veralteter Code wird gemeldet', await feld(page) && /Zugangscode stimmt nicht/.test(await page.textContent('.banner.red')));
+      await ctx.close();
+    }
+  }
+
 } catch (e) {
   check('Testlauf ohne unerwartete Ausnahme', false);
   console.error('\nAusnahme:', e && e.message);

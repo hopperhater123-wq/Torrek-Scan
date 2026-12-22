@@ -317,6 +317,12 @@ button.row{width:100%;text-align:left;cursor:pointer;color:var(--ink)}
 textarea{width:100%;min-height:300px;padding:16px 18px;border:1px solid var(--muted);border-radius:18px;resize:vertical;
   background:var(--card);color:var(--ink);font-family:var(--mono);font-size:16px;line-height:1.5}
 textarea:focus{outline:3px solid var(--ink);outline-offset:-1px}
+.zugang{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 0 14px 4px;font-size:15px;color:var(--muted)}
+.zugang button{min-height:48px;padding:0 14px;border:0;background:none;color:var(--ink);font-family:var(--sans);
+  font-size:15px;font-weight:600;text-decoration:underline;cursor:pointer}
+/* QR immer dunkel auf Weiß, sonst lesen ihn viele Kameras nicht */
+.qr{max-width:300px;margin:6px auto 18px;padding:18px;border-radius:24px;background:#fff;box-shadow:var(--sc2)}
+.qr svg{display:block;width:100%;height:auto}
 .empty{font-size:16px;color:var(--muted);text-align:center;padding:40px 16px;line-height:1.6}
 .foot{font-size:14px;color:var(--muted);text-align:center;margin-top:18px;line-height:1.55}
 
@@ -644,6 +650,34 @@ async function ruf(body){
   if(!r.ok) throw Object.assign(new Error(j.fehler||("HTTP "+r.status)),{status:r.status,daten:j});
   return j;
 }
+/* Zugang: gemeinsamer Code. Er kommt per Hand oder über den Einrichtungslink
+   (…/#code=…) — der Teil hinter # bleibt im Browser und geht an keinen Server.
+   Hat der Server den Code bestätigt, verschwindet das Feld im Setup. */
+const OKKEY="torrek-scan.codeok", LINKKEY="torrek-scan.perlink";
+const merk=(k,v)=>{try{v==null?localStorage.removeItem(k):localStorage.setItem(k,v)}catch(e){}};
+const lies=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
+const codeGilt=()=>!!S.cfg.code&&!S.codeFalsch&&lies(OKKEY)===S.cfg.code;
+const perLink=()=>!!S.cfg.code&&lies(LINKKEY)===S.cfg.code;
+function codeAusLink(){
+  const m=/^#code=(.+)$/.exec(location.hash); if(!m) return false;
+  let c=""; try{c=decodeURIComponent(m[1]).trim()}catch(e){}
+  try{history.replaceState(history.state,"",location.pathname+location.search)}catch(e){}   // Code nicht in der Adresszeile stehen lassen
+  if(!c) return false;
+  if(c!==S.cfg.code||!codeGilt()) merk(LINKKEY,c);   // wer ihn schon selbst eingetippt hat, bleibt berechtigt
+  S.cfg.code=c; S.codeFalsch=false; localStorage.setItem(KEY,JSON.stringify(S.cfg));
+  return true;
+}
+const einladung=()=>location.origin+location.pathname+"#code="+encodeURIComponent(S.cfg.code);
+function qrSvg(text){
+  const m=new ZXing.QRCodeWriter().encode(text,ZXing.BarcodeFormat.QR_CODE,0,0,null), w=m.getWidth(), h=m.getHeight(); let p="";
+  for(let y=0;y<h;y++) for(let x=0;x<w;x++) if(m.get(x,y)) p+=`M${x} ${y}h1v1h-1z`;
+  return `<svg viewBox="0 0 ${w} ${h}" shape-rendering="crispEdges" role="img" aria-label="QR-Code zum Einrichten"><path d="${p}" fill="#000"/></svg>`;
+}
+async function teileEinladung(){
+  const url=einladung();
+  if(navigator.share){ try{ await navigator.share({title:"Torrek Scan einrichten",url}); return; }catch(e){ if(e&&e.name==="AbortError") return; } }
+  try{ await navigator.clipboard.writeText(url); toast("Link kopiert"); }catch(e){ toast("Teilen ging nicht — bitte den QR-Code nutzen"); }
+}
 async function ladeOffen(){
   if(S.cfg.modus!=="abbau"||!navigator.onLine) { S.offen=await DB.cget("offen:"+S.cfg.projekt)||[]; return; }
   try{
@@ -656,10 +690,10 @@ async function ladeOffen(){
 async function ladeStammdaten(){
   S.typen=await DB.cget("typen")||[]; S.bekannt=await DB.cget("bekannt")||{};
   S.einst=await DB.cget("einst")||{};
-  if(!navigator.onLine) return;
+  if(!navigator.onLine||!S.cfg.code) return;
   try{
-    const j=await ruf({aktion:"stammdaten"});
-    S.codeFalsch=false;
+    const code=S.cfg.code, j=await ruf({aktion:"stammdaten"});
+    S.codeFalsch=false; merk(OKKEY,code);
     S.typen=j.typen||[]; S.bekannt=j.bekannt||{};
     S.einst=j.einstellungen||{};
     await DB.cput("typen",S.typen); await DB.cput("bekannt",S.bekannt);
@@ -694,7 +728,7 @@ async function syncen(){
         modus:r.modus,kwh:r.wert,foto:r.foto||null,local_id:r.local_id,
         typ_id:r.geraetetyp_id||null,standort:r.standort||null,notiz:r.notiz||null,
         erfasst_am:new Date(r.ts).toISOString()});   // echter Zeitpunkt, auch wenn erst Tage später gesendet wird
-      S.codeFalsch=false;
+      S.codeFalsch=false; merk(OKKEY,S.cfg.code);
       r.status="synced"; r.fehler=null; r.neu=j.geraet_neu_angelegt||false;
       if(j.differenz!=null) r.diff=j.differenz;
       if(j.foto_ok) r.foto=null;         // Platz erst freigeben, wenn der Server das Foto bestätigt
@@ -1161,7 +1195,8 @@ function render(){
       ${sendeGruende()}
       <button class="btn ghost" id="sendstand" onclick="jetztSenden()">${S.sync?"Sendet …":"Jetzt senden"}</button>
       <button class="btn ghost" style="margin-bottom:22px" onclick="sicherung()">Sicherung als Datei speichern</button>`:""}
-      <label>Zugangscode</label><input type="text" id="c" value="${esc(S.cfg.code)}" placeholder="vom Büro">
+      ${codeGilt()&&!S.codeZeigen?`<input type="hidden" id="c" value="${esc(S.cfg.code)}">`
+      :`<label>Zugangscode</label><input type="text" id="c" value="${esc(S.cfg.code)}" placeholder="vom Büro" autocapitalize="off" autocorrect="off" spellcheck="false">`}
       <label>Projektnummer</label><input type="text" id="p" value="${esc(S.cfg.projekt)}" placeholder="2026 033996">
       <button class="btn ghost" style="margin:-6px 0 22px" onclick="scanProjekt()">Projektnummer scannen</button>
       ${letzte.length?`<label>Letzte Baustellen — antippen zum Wechseln</label>
@@ -1182,7 +1217,9 @@ function render(){
         <button aria-pressed="${themePref()==='auto'}" onclick="setTheme('auto')">Auto</button>
         <button aria-pressed="${themePref()==='light'}" onclick="setTheme('light')">Hell</button>
         <button aria-pressed="${themePref()==='dark'}" onclick="setTheme('dark')">Dunkel</button></div>
+      ${codeGilt()&&!S.codeZeigen?`<div class="zugang"><span>Zugang eingerichtet</span><button onclick="sichereSetupFelder();S.codeZeigen=true;scrollTo(0,0);render()">ändern</button></div>`:""}
       <button class="btn primary" onclick="los()">Loslegen</button>
+      ${codeGilt()&&!perLink()?`<button class="btn ghost" onclick="sichereSetupFelder();go('einladen')">Kollegen einrichten</button>`:""}
       ${bekannteProjekte().length?`<button class="btn ghost" onclick="oeffneBaustellen()">Offene Baustellen</button>`:""}
       ${S.rows.length?`<button class="btn ghost" onclick="go('archiv')">Frühere Listen ansehen</button>`:""}`;
     return;
@@ -1204,6 +1241,16 @@ function render(){
         </div>`).join("")+`</div>`
         :`<p class="empty">Auf diesem Gerät wurde noch nichts erfasst.</p>`}
       ${weg.length?`<button class="btn ghost" onclick="go('papierkorb')">Papierkorb (${weg.length})</button>`:""}`;
+    return;
+  }
+
+  if(S.screen==="einladen"){
+    bar.innerHTML=`<button class="back" onclick="zurueck('setup')">‹</button><span class="crumb">Kollegen einrichten</span>`;
+    app.innerHTML=`<h1 style="font-size:22px">Einmal scannen, fertig</h1>
+      <p class="sub">Der Kollege scannt das mit der normalen Handy-Kamera. Danach kennt sein Handy den Zugangscode.</p>
+      <div class="qr">${qrSvg(einladung())}</div>
+      <div class="banner amber"><b>Nur an Kollegen geben</b> Wer den Link hat, sieht Mieternamen und kann Zählerstände ändern.</div>
+      <button class="btn go" onclick="teileEinladung()">Link senden</button>`;
     return;
   }
 
@@ -1557,6 +1604,7 @@ function nutzeLetzte(i){
 // FR-SCAN-001/002: Setup einmal ausfüllen; ohne Code/Projekt kein Start.
 async function los(){
   S.cfg.code=$("c").value.trim(); S.cfg.projekt=$("p").value.trim(); S.cfg.mieter=$("m").value.trim();
+  S.codeZeigen=false;
   if(!S.cfg.code||!S.cfg.projekt){toast("Code und Projektnummer fehlen");return}
   localStorage.setItem(KEY,JSON.stringify(S.cfg));
   merkeBaustelle(S.cfg.projekt,S.cfg.mieter);
@@ -1766,11 +1814,18 @@ async function korrigiereCode(id){
 }
 
 /* ================= Start ================= */
+// Nach dem Einrichten sagen, ob der Server den Code angenommen hat.
+const meldeEinrichtung=()=>toast(S.codeFalsch?"Der Link ist veraltet — bitte einen neuen geben lassen"
+  :codeGilt()?"Handy ist eingerichtet":"Code übernommen — wird mit Netz geprüft");
+addEventListener("hashchange",async()=>{ if(!codeAusLink()) return;
+  await ladeStammdaten(); if(S.screen==="setup") render(); meldeEinrichtung(); syncen(); });
 (async()=>{
   try{S.cfg={...S.cfg,...JSON.parse(localStorage.getItem(KEY)||"{}")}}catch(e){}
+  const eingerichtet=codeAusLink();
   S.rows=(await DB.all()).sort((a,b)=>a.ts-b.ts);
   await ladeStammdaten();
   render(); syncen();
+  if(eingerichtet) meldeEinrichtung();
 })();
 /* Parallax: Wasserzeichen und Glut wandern gegenläufig zum Scroll.
    Nur transform, passiver Listener, ein rAF pro Frame. */
