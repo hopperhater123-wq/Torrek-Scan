@@ -39,6 +39,23 @@ const json = (b: unknown, s = 200) =>
 
 const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
 const norm = (s: unknown) => String(s ?? "").trim();
+// v12: dieselbe Baustelle trotz anderer Schreibweise — „2026042205", „2026 042205"
+// und „2026042205-MUC" sind eins. Ziffern-Endungen („-167") bleiben getrennt.
+// Gespeichert wird weiterhin genau das, was eingegeben wurde.
+const kern = (s: unknown) => {
+  const t = norm(s).replace(/\s+/g, ""), m = /^(\d{10})-?[a-z]+$/i.exec(t);
+  return (m ? m[1] : t).toLowerCase();
+};
+// deno-lint-ignore no-explicit-any
+async function projektZeilen(spalten: string, pn: string): Promise<any[]> {
+  const k = kern(pn), q = db.from("scan_erfassung").select(spalten + ", projektnummer");
+  const { data, error } = await (/^\d{10}$/.test(k)
+    ? q.like("projektnummer", `${k.slice(0, 4)}%${k.slice(4)}%`)
+    : q.eq("projektnummer", norm(pn))).order("erfasst_am");
+  if (error) throw new Error(error.message);
+  // deno-lint-ignore no-explicit-any
+  return ((data ?? []) as any[]).filter((r) => kern(r.projektnummer) === k);
+}
 // v11: echter Erfassungszeitpunkt vom Handy (offline Erfasstes kommt oft Tage später an).
 // Unplausibles (ungültig, Zukunft, vor 2026) wird ignoriert → Standardwert now().
 const zeitpunkt = (s: unknown) => {
@@ -89,9 +106,7 @@ Deno.serve(async (req) => {
     // Offene Aufbäuten eines Projekts = Aufbau vorhanden, Abbau fehlt.
     if (b.aktion === "projekt") {
       const pn = norm(b.projektnummer);
-      const { data: alle } = await db.from("scan_erfassung")
-        .select("code, modus, kwh, erfasst_am, typ_id, standort, mieter")
-        .eq("projektnummer", pn).order("erfasst_am");
+      const alle = await projektZeilen("code, modus, kwh, erfasst_am, typ_id, standort, mieter", pn);
       const auf = (alle ?? []).filter((r) => r.modus === "aufbau");
       const ab = new Set((alle ?? []).filter((r) => r.modus === "abbau").map((r) => r.code));
       return json({
@@ -110,10 +125,7 @@ Deno.serve(async (req) => {
     if (b.aktion === "verlauf") {
       const pn = norm(b.projektnummer);
       if (!pn) return json({ fehler: "Projektnummer fehlt" }, 400);
-      const { data: alle } = await db.from("scan_erfassung")
-        .select("local_id, code, modus, kwh, mieter, typ_id, foto_ref, erfasst_am, standort, notiz, kwh_alt, code_alt, korrigiert_am")
-        .eq("projektnummer", pn).order("erfasst_am");
-      const rows = alle ?? [];
+      const rows = await projektZeilen("local_id, code, modus, kwh, mieter, typ_id, foto_ref, erfasst_am, standort, notiz, kwh_alt, code_alt, korrigiert_am", pn);
       // Typ-Bezeichnungen (read-only aus geraetetyp)
       const { data: typen } = await db.from("geraetetyp").select("id, bezeichnung");
       const typName: Record<string, string> = {};
@@ -159,8 +171,7 @@ Deno.serve(async (req) => {
       const code = b.code === undefined ? row.code : norm(b.code);
       if (!/^\d{6,14}$/.test(code)) return json({ fehler: "Ungültige Etikettennummer" }, 400);
 
-      const { data: andere } = await db.from("scan_erfassung")
-        .select("modus, kwh, code").eq("projektnummer", row.projektnummer).neq("local_id", local_id);
+      const andere = (await projektZeilen("local_id, modus, kwh, code", row.projektnummer)).filter((r) => r.local_id !== local_id);
       // Doppel-Wächter: dieselbe Nummer im selben Modus existiert schon
       if ((andere ?? []).some((r) => r.code === code && r.modus === row.modus)) {
         return json({ fehler: `Für ${code} gibt es in diesem Projekt schon eine ${row.modus === "aufbau" ? "Aufbau" : "Abbau"}-Erfassung.` }, 409);
@@ -204,9 +215,7 @@ Deno.serve(async (req) => {
     if (modus !== "aufbau" && modus !== "abbau") return json({ fehler: "Modus ungültig" }, 400);
 
     // Fachliche Prüfungen — gelten NUR hier, nicht für Torrek
-    const { data: vorhanden } = await db.from("scan_erfassung")
-      .select("local_id, modus, kwh, foto_ref")
-      .eq("projektnummer", pn).eq("code", code);
+    const vorhanden = (await projektZeilen("local_id, code, modus, kwh, foto_ref", pn)).filter((r) => r.code === code);
 
     // v11: Foto-Pfad und Nachreichen — war die Zeile schon da, aber ohne Foto,
     // wird es ergänzt. foto_ok sagt der App, dass sie ihre Kopie löschen darf.

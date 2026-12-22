@@ -1024,6 +1024,37 @@ try {
     }
   }
 
+  // ============ Szenario X — Schreibweisen, Ablegen, Baustelle ausblenden ============
+  {
+    const ctx = await browser.newContext({ viewport: { width: 420, height: 900 } });
+    let sendet = 0;
+    await ctx.route('**/functions/v1/**', async r => {
+      const b = JSON.parse(r.request().postData() || '{}');
+      if (b.aktion === 'erfassen') { sendet++; return r.fulfill({ status: 409, contentType: 'application/json', body: '{"fehler":"Für dieses Gerät gibt es in diesem Projekt keinen Aufbau."}' }); }
+      await r.fulfill({ contentType: 'application/json', body: JSON.stringify(b.aktion === 'projekt'
+        ? { offen: [{ geraet_inventarnummer: '400000000009', zaehlerstand_start: 1, aufbau_datum: new Date(Date.now() - 864e5).toISOString() }] } : { typen: [], bekannt: {} }) });
+    });
+    const page = await ctx.newPage();
+    await page.goto(base, { waitUntil: 'load' }); await page.waitForTimeout(2600);
+    check('Schreibweise: mit/ohne -MUC und Leerzeichen gleich, -167 getrennt', await page.evaluate(() =>
+      gleich('2026042205', '2026042205-MUC') && gleich('2026 042205', '2026042205-muc') && !gleich('2026033996', '2026033996-167') && !gleich('445', '446')));
+    await page.fill('#c', 'X'); await page.fill('#p', '2026042205');
+    await page.evaluate(async () => { sichereSetupFelder(); for (const [i, p] of [[1, '2026042205'], [2, '2026042205-MUC']]) {
+      const r = { local_id: crypto.randomUUID(), code: '40000000000' + i, wert: i, projekt: p, modus: 'abbau', status: 'pending', ts: Date.now() + i }; S.rows.push(r); await DB.put(r); } render(); });
+    check('Schreibweise: eine gemeinsame Liste', await page.evaluate(() => archivGruppen().length === 1 && rowsFuer('2026042205-MUC', 'abbau').length === 2));
+    await page.click('text=Jetzt senden'); await page.waitForTimeout(700);
+    await page.click('text=2 Abbauten ohne Aufbau ablegen'); await page.click('#dlgok'); await page.waitForTimeout(400);
+    check('Ablegen: zählt nicht mehr als offen', /gesichert/.test(await page.textContent('.net')) && await page.$('text=Jetzt senden') === null);
+    const vorher = sendet; await page.reload(); await page.waitForTimeout(2800);
+    check('Ablegen: wird nicht mehr gesendet, bleibt aber erhalten', sendet === vorher && await page.evaluate(() => S.rows.length === 2 && archivGruppen()[0].n === 2));
+    await page.click('text=Offene Baustellen'); await page.waitForSelector('.arow');
+    check('Baustellen: Schreibweisen erscheinen nur einmal', await page.$$eval('.arow', e => e.length) === 1);
+    await page.click('text=Schon erledigt, ausblenden'); await page.waitForTimeout(200);
+    await page.evaluate(() => go('setup')); await page.click('text=Offene Baustellen'); await page.waitForTimeout(500);
+    check('Baustellen: Erledigtes bleibt ausgeblendet', await page.$('.arow') === null);
+    await ctx.close();
+  }
+
 } catch (e) {
   check('Testlauf ohne unerwartete Ausnahme', false);
   console.error('\nAusnahme:', e && e.message);

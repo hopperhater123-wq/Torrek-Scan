@@ -623,15 +623,21 @@ const tag=ts=>new Date(ts).toLocaleDateString("de-DE");
 // Zähl-Nomen-Kongruenz: 1 Gerät, aber 2 Geräte. Vermeidet „1 Geräte".
 const nomen=(n,ein,mehr)=>n===1?ein:mehr;
 // Gelöschte Zeilen (Papierkorb) sind überall ausgeblendet — außer im Papierkorb selbst.
-const meine=()=>S.rows.filter(r=>r.projekt===S.cfg.projekt&&r.modus===S.cfg.modus&&!r.geloescht);
+// Dieselbe Baustelle trotz anderer Schreibweise: „2026042205", „2026 042205" und
+// „2026042205-MUC" sind eins. Ziffern-Endungen („-167") bleiben getrennt.
+const kern=p=>{const t=String(p??"").replace(/\s+/g,""), m=/^(\d{10})-?[a-z]+$/i.exec(t); return (m?m[1]:t).toLowerCase();};
+const gleich=(a,b)=>kern(a)===kern(b);
+// Wartet aufs Senden. Abgelegtes (alte, nicht zuordenbare Abbauten) zählt nicht mehr mit.
+const wartet=r=>r.status!=="synced"&&!r.geloescht&&!r.abgelegt;
+const meine=()=>S.rows.filter(r=>gleich(r.projekt,S.cfg.projekt)&&r.modus===S.cfg.modus&&!r.geloescht);
 // Alle Erfassungen zu Projekt+Modus (für das Archiv), chronologisch.
-const rowsFuer=(p,m)=>S.rows.filter(r=>r.projekt===p&&r.modus===m&&!r.geloescht).sort((a,b)=>a.ts-b.ts);
+const rowsFuer=(p,m)=>S.rows.filter(r=>gleich(r.projekt,p)&&r.modus===m&&!r.geloescht).sort((a,b)=>a.ts-b.ts);
 // Verlauf: Listen dieses Geräts, gruppiert nach Projekt+Modus. geloescht=true → Papierkorb.
 function archivGruppen(geloescht=false){
   const g={};
   for(const r of S.rows){
     if(!!r.geloescht!==geloescht) continue;
-    const k=r.projekt+"|"+r.modus;
+    const k=kern(r.projekt)+"|"+r.modus;
     (g[k]||(g[k]={projekt:r.projekt,modus:r.modus,mieter:r.mieter,rows:[]})).rows.push(r);}
   return Object.values(g).map(x=>{const ts=x.rows.map(r=>r.ts);
     x.von=Math.min(...ts); x.bis=Math.max(...ts); x.n=x.rows.length;
@@ -712,7 +718,7 @@ const brauchtTyp=code=>!S.bekannt[code];
 async function syncen(){
   if(S.sync||!navigator.onLine) return;
   sichereSetupFelder(); S.sync=true; render();
-  const warten=S.rows.filter(x=>x.status!=="synced"&&!x.geloescht); let nr=0;
+  const warten=S.rows.filter(wartet); let nr=0;
   for(const r of warten){
     const st=$("sendstand"); if(st) st.textContent=`Sendet … ${++nr} von ${warten.length}`;
     try{
@@ -744,9 +750,20 @@ async function syncen(){
 // Vom Startbildschirm: erst den eingetippten Zugangscode übernehmen, dann senden.
 // Warum etwas liegen bleibt: Fehlertexte des Servers, zusammengezählt.
 function sendeGruende(){
-  const g={}; for(const r of S.rows) if(r.status==="error"&&!r.geloescht&&r.fehler&&!/Zugangscode/.test(r.fehler)) g[r.fehler]=(g[r.fehler]||0)+1;
+  const g={}; for(const r of S.rows) if(r.status==="error"&&wartet(r)&&r.fehler&&!/Zugangscode/.test(r.fehler)) g[r.fehler]=(g[r.fehler]||0)+1;
   const l=Object.entries(g).sort((a,b)=>b[1]-a[1]).slice(0,3);
-  return l.length?`<div class="banner red"><b>Nicht angenommen</b> ${l.map(([t,n])=>`${n}× ${esc(t)}`).join("<br>")}</div>`:"";
+  return l.length?`<div class="banner red"><b>Nicht angenommen</b> ${l.map(([t,n])=>`${n}× ${esc(t)}`).join("<br>")}</div>`
+    +(ohneAufbau().length?`<button class="btn ghost" onclick="legeAb()">${ohneAufbau().length} ${nomen(ohneAufbau().length,"Abbau","Abbauten")} ohne Aufbau ablegen</button>`:""):"";
+}
+// Abbau ohne Aufbau nimmt der Server nie an. Ablegen heißt: nicht mehr senden, nicht
+// mehr mitzählen — bleibt aber auf dem Handy, in den früheren Listen und in der Excel.
+const ohneAufbau=()=>S.rows.filter(r=>r.modus==="abbau"&&r.status==="error"&&wartet(r)&&/keinen Aufbau/.test(r.fehler||""));
+async function legeAb(){
+  const l=ohneAufbau(); if(!l.length) return;
+  if(!await bestaetige("Ohne Aufbau ablegen?",`${l.length} ${nomen(l.length,"Abbau bleibt","Abbauten bleiben")} auf diesem Handy und in den früheren Listen, ${nomen(l.length,"wird","werden")} aber nicht mehr gesendet.`,"Ablegen")) return;
+  sichereSetupFelder();
+  for(const r of l){ r.abgelegt=Date.now(); await DB.put(r); }
+  render(); toast(l.length+" abgelegt");
 }
 function jetztSenden(){
   sichereSetupFelder(); S.cfg.code=S.cfg.code.trim();
@@ -1174,7 +1191,7 @@ function zaehlHoch(el,ziel){
 /* ================= Screens ================= */
 function render(){
   const ab=S.cfg.modus==="abbau", rows=meine();
-  const offenN=S.rows.filter(r=>r.status!=="synced"&&!r.geloescht).length;
+  const offenN=S.rows.filter(wartet).length;
   const netz=!navigator.onLine?`<span class="net off">offline</span>`
     :offenN?`<span class="net q">${S.sync?"sendet…":offenN+" offen"}</span>`:`<span class="net">gesichert</span>`;
   const pill=`<span class="pill ${ab?"ab":""}">${ab?"Abbau":"Aufbau"}</span>`;
@@ -1265,6 +1282,7 @@ function render(){
         <div class="arow" role="button" tabindex="0" onclick="nutzeBaustelle(${i})">
           <div class="top"><span class="aid">${esc(x.projekt)}</span><span class="pill">${x.tage===0?"seit heute":`${x.tage} ${nomen(x.tage,"Tag","Tage")}`}</span></div>
           <div class="ameta">${x.mieter?esc(x.mieter)+" · ":""}${x.n} ${nomen(x.n,"Gerät","Geräte")}${x.raeume.length?" · "+x.raeume.map(esc).join(", "):""}</div>
+          <button class="btn ghost" style="margin-top:12px" onclick="event.stopPropagation();baustelleErledigt(${i})">Schon erledigt, ausblenden</button>
         </div>`).join(""):`<p class="empty">Nichts offen. Alles abgebaut.</p>`}`}`;
     return;
   }
@@ -1470,7 +1488,7 @@ function render(){
         :`<p class="empty">Noch nichts gescannt.</p>`}
       <button class="btn go" onclick="go('scan')">Weiter scannen</button>
       <button class="btn primary" onclick="go('senden')" ${rows.length?"":"disabled"}>Abschließen</button>
-      ${S.rows.some(r=>r.status!=="synced"&&!r.geloescht)?`<button class="btn ghost" onclick="syncen()">Jetzt senden</button>`:""}`;
+      ${S.rows.some(wartet)?`<button class="btn ghost" onclick="syncen()">Jetzt senden</button>`:""}`;
     return;
   }
 
@@ -1478,7 +1496,7 @@ function render(){
     bar.innerHTML=`<button class="back" onclick="zurueck('liste')">‹</button>
       <span class="crumb">Abschließen</span>${pill}${netz}`;
     const fehlt=fehlende(), sum=rows.reduce((x,r)=>x+(Number(r.diff)||0),0);
-    const neu=rows.filter(r=>r.neu).length, offenX=rows.filter(r=>r.status!=="synced").length;
+    const neu=rows.filter(r=>r.neu).length, offenX=rows.filter(wartet).length;
     app.innerHTML=`
       ${ab?`<div class="total"><div class="cap">Verbrauch gesamt</div>
         <div class="big" id="sum">0<span>kWh</span></div>
@@ -1538,20 +1556,20 @@ async function listeLoeschen(p,m){
   const g=archivGruppen().find(x=>x.projekt===p&&x.modus===m), n=g?g.n:0;
   if(!await bestaetige(`Liste löschen?`,`„${p}" (${m==="abbau"?"Abbau":"Aufbau"}) mit ${n} ${nomen(n,"Gerät","Geräten")}.\nSie wandert in den Papierkorb und lässt sich dort wiederherstellen.`,"Löschen",true)) return;
   const ts=Date.now();
-  S.rows.forEach(r=>{ if(r.projekt===p&&r.modus===m&&!r.geloescht){ r.geloescht=ts; DB.put(r); } });
+  S.rows.forEach(r=>{ if(gleich(r.projekt,p)&&r.modus===m&&!r.geloescht){ r.geloescht=ts; DB.put(r); } });
   toast("Liste gelöscht — im Papierkorb wiederherstellbar");
   go("archiv");
 }
 function listeWiederherstellen(p,m){
-  S.rows.forEach(r=>{ if(r.projekt===p&&r.modus===m&&r.geloescht){ r.geloescht=null; DB.put(r); } });
+  S.rows.forEach(r=>{ if(gleich(r.projekt,p)&&r.modus===m&&r.geloescht){ r.geloescht=null; DB.put(r); } });
   toast("Liste wiederhergestellt"); render();
 }
 // Endgültig entfernen — mit zweiter, klarer Warnung (nicht umkehrbar).
 async function listeEndgueltig(p,m){
   const g=archivGruppen(true).find(x=>x.projekt===p&&x.modus===m), n=g?g.n:0;
   if(!await bestaetige("Endgültig löschen?",`„${p}" mit ${n} ${nomen(n,"Gerät","Geräten")}.\nDas kann NICHT rückgängig gemacht werden.`,"Endgültig löschen",true)) return;
-  S.rows.filter(r=>r.projekt===p&&r.modus===m&&r.geloescht).forEach(r=>DB.del(r.local_id));
-  S.rows=S.rows.filter(r=>!(r.projekt===p&&r.modus===m&&r.geloescht));
+  S.rows.filter(r=>gleich(r.projekt,p)&&r.modus===m&&r.geloescht).forEach(r=>DB.del(r.local_id));
+  S.rows=S.rows.filter(r=>!(gleich(r.projekt,p)&&r.modus===m&&r.geloescht));
   toast("Endgültig gelöscht"); render();
 }
 // Büro-Archiv: Projektnummer geräteübergreifend am Server nachschlagen (aktion "verlauf").
@@ -1592,7 +1610,7 @@ function exportServer(){
 const LETZTEKEY="torrek-scan.letzte";
 function letzteLaden(){try{return JSON.parse(localStorage.getItem(LETZTEKEY)||"[]")}catch(e){return[]}}
 function merkeBaustelle(projekt,mieter){
-  const l=[{projekt,mieter}].concat(letzteLaden().filter(x=>x.projekt!==projekt)).slice(0,4);
+  const l=[{projekt,mieter}].concat(letzteLaden().filter(x=>!gleich(x.projekt,projekt))).slice(0,4);
   try{localStorage.setItem(LETZTEKEY,JSON.stringify(l))}catch(e){}
 }
 function nutzeLetzte(i){
@@ -1628,8 +1646,17 @@ const typName=(code,id)=>{const t=S.typen.find(x=>x.id===(id||S.bekannt[code]));
 /* Offene Baustellen: alle Projekte, die dieses Handy kennt. Fragt je Projekt die
    vorhandene Aktion „projekt" ab; beim ersten Fehler zählt nur noch der Handy-Stand. */
 function bekannteProjekte(){
-  return [...new Set([...S.rows.filter(r=>!r.geloescht).sort((a,b)=>b.ts-a.ts).map(r=>r.projekt),
-    ...letzteLaden().map(l=>l.projekt)])].slice(0,15);
+  const da=new Set();
+  return [...S.rows.filter(r=>!r.geloescht).sort((a,b)=>b.ts-a.ts).map(r=>r.projekt),...letzteLaden().map(l=>l.projekt)]
+    .filter(p=>!da.has(kern(p))&&da.add(kern(p))).slice(0,15);
+}
+// Ausgeblendet wird nur auf diesem Handy und nur, was bis jetzt dort steht — neuer Aufbau erscheint wieder.
+const ERLKEY="torrek-scan.erledigt";
+const erledigt=()=>{try{return JSON.parse(lies(ERLKEY)||"{}")}catch(e){return{}}};
+function baustelleErledigt(i){
+  const b=S.baustellen.liste[i]; if(!b) return;
+  merk(ERLKEY,JSON.stringify({...erledigt(),[kern(b.projekt)]:Date.now()}));
+  S.baustellen.liste.splice(i,1); render(); toast("Ausgeblendet: "+b.projekt);
 }
 async function oeffneBaustellen(){
   sichereSetupFelder(); S.baustellen=null; go("baustellen");
@@ -1638,11 +1665,11 @@ async function oeffneBaustellen(){
     let l=null;
     if(live) try{ l=(await ruf({aktion:"projekt",projektnummer:p})).offen||[]; await DB.cput("offen:"+p,l); }catch(e){ live=false; }
     const vomServer=!!l; l=[...(l||await DB.cget("offen:"+p)||[])];
-    const eigene=S.rows.filter(r=>r.projekt===p&&!r.geloescht);
+    const eigene=S.rows.filter(r=>gleich(r.projekt,p)&&!r.geloescht), bis=erledigt()[kern(p)]||0;
     for(const r of eigene) if(r.modus==="aufbau"&&!(vomServer&&r.status==="synced")&&!l.some(o=>o.geraet_inventarnummer===r.code))
       l.push({geraet_inventarnummer:r.code,aufbau_datum:r.ts,standort:r.standort,mieter:r.mieter});
     const weg=new Set(eigene.filter(r=>r.modus==="abbau").map(r=>r.code));
-    l=l.filter(o=>!weg.has(o.geraet_inventarnummer));
+    l=l.filter(o=>!weg.has(o.geraet_inventarnummer)&&!(bis&&+new Date(o.aufbau_datum||0)<=bis));
     if(!l.length) continue;
     const seit=Math.min(...l.map(o=>+new Date(o.aufbau_datum||Date.now())));
     liste.push({projekt:p,n:l.length,seit,tage:Math.max(0,Math.floor((Date.now()-seit)/864e5)),
@@ -1671,7 +1698,7 @@ function berichtText(modus,rows,mieter,projekt){
   }
   if(ab&&rows.some(r=>r.diff!=null)) bem.push(`Verbrauch gesamt: ${fmt(+rows.reduce((s,r)=>s+(Number(r.diff)||0),0).toFixed(2))} kWh`);
   const arbeiten=[...orte].map(([ort,t])=>(ort?ort+": ":"")+(ab?"TRO Abbau ":"TRO Aufbau ")+[...t].map(([n,x])=>`${x}x ${n}`).join(" + "));
-  const rest=ab&&S.cfg.projekt===projekt?fehlende().length:0;
+  const rest=ab&&gleich(S.cfg.projekt,projekt)?fehlende().length:0;
   const offen=ab?(rest?`TRO Abbau: ${rest} ${nomen(rest,"Gerät","Geräte")}`:""):"TRO Abbau";
   return [bem.length?"Bemerkungen:\n"+bem.join("\n"):"","geleistete Arbeiten:\n"+arbeiten.join("\n"),
     offen?"noch auszuführende Arbeiten:\n"+offen:""].filter(Boolean).join("\n\n");
@@ -1798,7 +1825,7 @@ async function korrigiereCode(id){
   const c=ohnePruefziffer(v.trim().replace(/\D/g,""));
   if(!/^\d{6,14}$/.test(c)){toast("Das sieht nicht nach einer Etikettennummer aus");return}
   if(c===r.code) return;
-  if(S.rows.some(x=>x.local_id!==r.local_id&&!x.geloescht&&x.projekt===r.projekt&&x.modus===r.modus&&x.code===c)){
+  if(S.rows.some(x=>x.local_id!==r.local_id&&!x.geloescht&&gleich(x.projekt,r.projekt)&&x.modus===r.modus&&x.code===c)){
     toast("Schon in der Liste: "+c); return;
   }
   const alt=r.code; r.code=c;
