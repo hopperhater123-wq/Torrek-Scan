@@ -78,6 +78,7 @@ body{
 #app:has(#c)::before{content:"";position:absolute;right:2px;top:8px;width:74px;height:calc(104px + 1.96*clamp(42px,13vw,58px));pointer-events:none;
   background:url("figur.webp") 50% 100%/contain no-repeat;
   filter:drop-shadow(0 7px 5px rgba(20,20,23,.28)) drop-shadow(0 0 9px var(--schein))}
+#app:has(#c):has(>.sub+.banner)::before{height:calc(80px + 1.96*clamp(42px,13vw,58px))}
 #app:has(#c)>.sub{max-width:calc(100% - 100px);min-height:3em}
 
 .wrap{position:relative;z-index:1;max-width:520px;margin:0 auto;
@@ -658,11 +659,12 @@ async function ladeStammdaten(){
   if(!navigator.onLine) return;
   try{
     const j=await ruf({aktion:"stammdaten"});
+    S.codeFalsch=false;
     S.typen=j.typen||[]; S.bekannt=j.bekannt||{};
     S.einst=j.einstellungen||{};
     await DB.cput("typen",S.typen); await DB.cput("bekannt",S.bekannt);
     await DB.cput("einst",S.einst);
-  }catch(e){}
+  }catch(e){ S.codeFalsch=e.status===401; }
 }
 // Roadmap #6: Foto-Erinnerung/-Pflicht, pro Büro über den Server einstellbar
 // (scan_einstellung: foto_pflicht = aus | hinweis | pflicht). Ohne Server-
@@ -675,8 +677,10 @@ const brauchtTyp=code=>!S.bekannt[code];
 // bei 401 (falscher Code) abbrechen, bei „online" automatisch nachholen.
 async function syncen(){
   if(S.sync||!navigator.onLine) return;
-  S.sync=true; render();
-  for(const r of S.rows.filter(x=>x.status!=="synced"&&!x.geloescht)){
+  sichereSetupFelder(); S.sync=true; render();
+  const warten=S.rows.filter(x=>x.status!=="synced"&&!x.geloescht); let nr=0;
+  for(const r of warten){
+    const st=$("sendstand"); if(st) st.textContent=`Sendet … ${++nr} von ${warten.length}`;
     try{
       // Korrektur einer bereits gesendeten Zeile: eigener Auftrag statt erfassen
       // (erfassen würde als „doppelt" abgewiesen und nichts ändern).
@@ -688,18 +692,46 @@ async function syncen(){
       }
       const j=await ruf({aktion:"erfassen",code:r.code,projektnummer:r.projekt,mieter:r.mieter,
         modus:r.modus,kwh:r.wert,foto:r.foto||null,local_id:r.local_id,
-        typ_id:r.geraetetyp_id||null,standort:r.standort||null,notiz:r.notiz||null});
+        typ_id:r.geraetetyp_id||null,standort:r.standort||null,notiz:r.notiz||null,
+        erfasst_am:new Date(r.ts).toISOString()});   // echter Zeitpunkt, auch wenn erst Tage später gesendet wird
+      S.codeFalsch=false;
       r.status="synced"; r.fehler=null; r.neu=j.geraet_neu_angelegt||false;
       if(j.differenz!=null) r.diff=j.differenz;
-      r.foto=null;                       // nach dem Hochladen Platz freigeben
+      if(j.foto_ok) r.foto=null;         // Platz erst freigeben, wenn der Server das Foto bestätigt
       if(r.geraetetyp_id){ S.bekannt[r.code]=r.geraetetyp_id; await DB.cput("bekannt",S.bekannt); }
       await DB.put(r);
     }catch(e){
       r.status="error"; r.fehler=e.message; await DB.put(r);
-      if(e.status===401) break;          // falscher Code: gar nicht erst weiterrennen
+      if(e.status===401){ S.codeFalsch=true; break; }   // falscher Code: gar nicht erst weiterrennen
     }
   }
-  S.sync=false; render();
+  sichereSetupFelder(); S.sync=false; render();
+}
+// Vom Startbildschirm: erst den eingetippten Zugangscode übernehmen, dann senden.
+// Warum etwas liegen bleibt: Fehlertexte des Servers, zusammengezählt.
+function sendeGruende(){
+  const g={}; for(const r of S.rows) if(r.status==="error"&&!r.geloescht&&r.fehler&&!/Zugangscode/.test(r.fehler)) g[r.fehler]=(g[r.fehler]||0)+1;
+  const l=Object.entries(g).sort((a,b)=>b[1]-a[1]).slice(0,3);
+  return l.length?`<div class="banner red"><b>Nicht angenommen</b> ${l.map(([t,n])=>`${n}× ${esc(t)}`).join("<br>")}</div>`:"";
+}
+function jetztSenden(){
+  sichereSetupFelder(); S.cfg.code=S.cfg.code.trim();
+  if(!navigator.onLine){ toast("Kein Netz — später noch mal senden"); return; }
+  localStorage.setItem(KEY,JSON.stringify(S.cfg));
+  syncen();
+}
+// Sicherung: alles, was nur auf diesem Handy liegt, als Datei (inkl. Fotos).
+async function sicherung(){
+  const rows=S.rows.filter(r=>r.status!=="synced"&&!r.geloescht);
+  const fn=`TorrekScan_Sicherung_${new Date().toISOString().slice(0,10)}.json`, typ="application/json";
+  const blob=new Blob([JSON.stringify({app:"Torrek Scan",stand:new Date().toISOString(),erfassungen:rows})],{type:typ});
+  const file=new File([blob],fn,{type:typ});
+  if(navigator.canShare&&navigator.canShare({files:[file]})){
+    try{ await navigator.share({files:[file],title:fn}); return; }catch(e){ if(e&&e.name==="AbortError") return; }
+  }
+  const url=URL.createObjectURL(blob), a=document.createElement("a"); a.href=url; a.download=fn;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(url),4000);
+  toast("Sicherung gespeichert: "+rows.length+" "+nomen(rows.length,"Erfassung","Erfassungen"));
 }
 window.addEventListener("online",()=>syncen());
 
@@ -1122,9 +1154,13 @@ function render(){
     const letzte=letzteLaden();
     app.innerHTML=`<h1>Neue<em>Liste.</em></h1>
       <p class="sub">Einmal ausfüllen, gilt für alle Geräte.</p>
+      ${S.codeFalsch?`<div class="banner red"><b>Zugangscode stimmt nicht</b>
+        Der Server nimmt deshalb nichts an. Unten den richtigen Code eintragen.</div>`:""}
       ${offenN?`<div class="banner amber"><b>Alles gesendet? ${offenN} ${nomen(offenN,"Erfassung wartet","Erfassungen warten")} noch.</b>
         Sie ${nomen(offenN,"liegt","liegen")} nur auf diesem Handy — vor Feierabend einmal mit Netz senden.</div>
-      <button class="btn ghost" onclick="syncen()">${S.sync?"Sendet …":"Jetzt senden"}</button>`:""}
+      ${sendeGruende()}
+      <button class="btn ghost" id="sendstand" onclick="jetztSenden()">${S.sync?"Sendet …":"Jetzt senden"}</button>
+      <button class="btn ghost" style="margin-bottom:22px" onclick="sicherung()">Sicherung als Datei speichern</button>`:""}
       <label>Zugangscode</label><input type="text" id="c" value="${esc(S.cfg.code)}" placeholder="vom Büro">
       <label>Projektnummer</label><input type="text" id="p" value="${esc(S.cfg.projekt)}" placeholder="2026 033996">
       <button class="btn ghost" style="margin:-6px 0 22px" onclick="scanProjekt()">Projektnummer scannen</button>
@@ -1527,6 +1563,7 @@ async function los(){
   S.aktRaum="";
   S.aktMieter=S.cfg.mieter;          // Startwert; je Gerät änderbar, App merkt sich den letzten
   await ladeStammdaten();
+  if(S.codeFalsch&&!await bestaetige("Zugangscode stimmt nicht","Ohne richtigen Code bleibt alles nur auf diesem Handy und kommt nicht im Büro an.","Trotzdem scannen",true)){ render(); return; }
   await ladeOffen();
   if(S.cfg.modus==="abbau"&&!S.offen.length&&navigator.onLine)
     toast("Kein offener Aufbau zu diesem Projekt");

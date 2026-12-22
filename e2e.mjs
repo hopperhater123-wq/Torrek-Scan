@@ -944,6 +944,40 @@ try {
     }
   }
 
+  // ============ Szenario V — Nachsenden mit falschem Code, Zeitpunkt, Fotos ============
+  {
+    const ctx = await browser.newContext({ viewport: { width: 420, height: 900 } });
+    const anfragen = []; let fotoOk = false;
+    await ctx.route('**/functions/v1/**', async r => {
+      const h = r.request().headers()['x-app-code'], b = JSON.parse(r.request().postData() || '{}');
+      if (h !== 'RICHTIG') return r.fulfill({ status: 401, contentType: 'application/json', body: '{"fehler":"Zugangscode stimmt nicht"}' });
+      if (b.aktion === 'erfassen') anfragen.push(b);
+      await r.fulfill({ contentType: 'application/json', body: JSON.stringify(b.aktion === 'stammdaten' ? { typen: [], bekannt: {} } : b.aktion === 'projekt' ? { offen: [] } : { ok: true, foto_ok: fotoOk }) });
+    });
+    const page = await ctx.newPage();
+    await page.goto(base, { waitUntil: 'load' }); await page.waitForTimeout(2600);
+    await page.fill('#c', 'Uu'); await page.fill('#p', 'P1'); await page.click('text=Loslegen'); await page.waitForTimeout(400);
+    check('Falscher Code: App warnt vor dem Scannen', /Zugangscode stimmt nicht/.test(await page.textContent('#dlgtitel')));
+    await page.click('#dlg button:has-text("Abbrechen")'); await page.waitForTimeout(200);
+    check('Falscher Code: Hinweis auf dem Startbildschirm', /Zugangscode stimmt nicht/.test(await page.textContent('.banner.red')));
+    const ts = Date.now() - 5 * 864e5;
+    await page.evaluate(async ts => {
+      for (const [i, foto] of [[1, 'data:image/jpeg;base64,AAAA'], [2, null], [3, null]]) {
+        const r = { local_id: crypto.randomUUID(), code: '30000000000' + i, wert: i, foto, projekt: 'P1', modus: 'aufbau', status: 'error', fehler: 'Zugangscode stimmt nicht', ts: ts + i };
+        S.rows.push(r); await DB.put(r); }
+      render(); }, ts);
+    await page.click('text=Jetzt senden'); await page.waitForTimeout(500);
+    check('Falscher Code: nichts gilt als gesendet', await page.evaluate(() => S.rows.every(r => r.status !== 'synced')) && anfragen.length === 0);
+    const [datei] = await Promise.all([page.waitForEvent('download'), page.click('text=Sicherung als Datei speichern')]);
+    const { readFile: lies } = await import('node:fs/promises');
+    check('Sicherung: enthält alles Ungesendete samt Foto', (j => j.erfassungen.length === 3 && j.erfassungen.some(r => r.foto))(JSON.parse(await lies(await datei.path(), 'utf8'))));
+    await page.fill('#c', 'RICHTIG'); await page.click('text=Jetzt senden'); await page.waitForTimeout(900);
+    check('Nachsenden: eingetippter Code gilt sofort, alles geht raus', anfragen.length === 3 && await page.evaluate(() => S.rows.every(r => r.status === 'synced')) && await page.inputValue('#c') === 'RICHTIG');
+    check('Nachsenden: echter Erfassungszeitpunkt geht mit', anfragen[0] && anfragen[0].erfasst_am === new Date(ts + 1).toISOString());
+    check('Foto bleibt auf dem Handy, bis der Server es bestätigt', await page.evaluate(() => !!S.rows[0].foto));
+    await ctx.close();
+  }
+
 } catch (e) {
   check('Testlauf ohne unerwartete Ausnahme', false);
   console.error('\nAusnahme:', e && e.message);

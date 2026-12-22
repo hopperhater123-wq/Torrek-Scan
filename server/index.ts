@@ -39,6 +39,12 @@ const json = (b: unknown, s = 200) =>
 
 const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
 const norm = (s: unknown) => String(s ?? "").trim();
+// v11: echter Erfassungszeitpunkt vom Handy (offline Erfasstes kommt oft Tage später an).
+// Unplausibles (ungültig, Zukunft, vor 2026) wird ignoriert → Standardwert now().
+const zeitpunkt = (s: unknown) => {
+  const t = Date.parse(String(s ?? ""));
+  return isFinite(t) && t <= Date.now() + 3600e3 && t >= Date.UTC(2026, 0, 1) ? new Date(t).toISOString() : null;
+};
 
 async function pruefeCode(code: string) {
   const { data } = await db.from("scan_einstellung")
@@ -199,30 +205,43 @@ Deno.serve(async (req) => {
 
     // Fachliche Prüfungen — gelten NUR hier, nicht für Torrek
     const { data: vorhanden } = await db.from("scan_erfassung")
-      .select("local_id, modus, kwh")
+      .select("local_id, modus, kwh, foto_ref")
       .eq("projektnummer", pn).eq("code", code);
+
+    // v11: Foto-Pfad und Nachreichen — war die Zeile schon da, aber ohne Foto,
+    // wird es ergänzt. foto_ok sagt der App, dass sie ihre Kopie löschen darf.
+    const fotoPfad = `${pn.replace(/\W/g, "")}/${code}/${modus}.jpg`;
+    const fotoNachreichen = async (z: { local_id: string; foto_ref: string | null }) => {
+      if (!b.foto || z.foto_ref || z.local_id !== norm(b.local_id)) return false;
+      const ref = await fotoAblegen(b.foto, fotoPfad);
+      if (!ref) return false;
+      const { error } = await db.from("scan_erfassung").update({ foto_ref: ref }).eq("local_id", z.local_id);
+      return !error;
+    };
 
     const hatAufbau = (vorhanden ?? []).find((r) => r.modus === "aufbau");
     const hatAbbau = (vorhanden ?? []).find((r) => r.modus === "abbau");
 
     if (modus === "aufbau" && hatAufbau) {
-      return json({ ok: true, doppelt: true, hinweis: "War schon erfasst." });
+      return json({ ok: true, doppelt: true, hinweis: "War schon erfasst.", foto_ok: await fotoNachreichen(hatAufbau) });
     }
     if (modus === "abbau" && !hatAufbau) {
       return json({ fehler: "Für dieses Gerät gibt es in diesem Projekt keinen Aufbau." }, 409);
     }
     if (modus === "abbau" && hatAbbau) {
-      return json({ ok: true, doppelt: true, hinweis: "War schon erfasst." });
+      return json({ ok: true, doppelt: true, hinweis: "War schon erfasst.", foto_ok: await fotoNachreichen(hatAbbau) });
     }
 
     const local_id = norm(b.local_id) || crypto.randomUUID();
-    const foto = b.foto ? await fotoAblegen(b.foto, `${pn.replace(/\W/g, "")}/${code}/${modus}.jpg`) : null;
+    const foto = b.foto ? await fotoAblegen(b.foto, fotoPfad) : null;
+    const erfasst_am = zeitpunkt(b.erfasst_am);
 
     const { error } = await db.from("scan_erfassung").upsert({
       local_id, projektnummer: pn, mieter: norm(b.mieter) || null,
       code, typ_id: norm(b.typ_id) || null, modus, kwh, foto_ref: foto,
       standort: norm(b.standort) || null,
       notiz: norm(b.notiz) || null,
+      ...(erfasst_am ? { erfasst_am } : {}),
     }, { onConflict: "local_id" });
     if (error) throw new Error(error.message);
 
@@ -231,7 +250,7 @@ Deno.serve(async (req) => {
       : null;
 
     return json({
-      ok: true, local_id, differenz: diff,
+      ok: true, local_id, differenz: diff, foto_ok: !!foto,
       warnung: diff != null && diff < 0
         ? "Differenz negativ — Zähler übergelaufen oder vertippt." : null,
     });
