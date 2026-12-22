@@ -861,6 +861,89 @@ try {
     }
   }
 
+  // ============ Szenario U — Räume, Abhakliste, Bericht, Baustellen, Ton, Warnung ============
+  {
+    const vor = t => new Date(Date.now() - t * 864e5).toISOString();
+    const typ = 'button:has-text("Kondenstrockner")';
+    const tippe = async (page, nr, kwh) => {
+      await page.click('text=Nummer eintippen'); await page.fill('#dlgin', nr); await page.click('#dlgok');
+      await page.waitForSelector('.typen, .pad');
+      if (await page.$('.typen')) await page.click(typ);
+      await page.waitForSelector('.pad');
+      for (const z of String(kwh)) await page.click(`.pad button:text-is("${z}")`);
+    };
+    const neu = async (offen, cfg) => {
+      const ctx = await browser.newContext({ viewport: { width: 420, height: 900 } });
+      await mockFn(ctx, { offen });
+      await ctx.addInitScript(() => { window.__toene = []; const f = AudioContext.prototype.createOscillator;
+        AudioContext.prototype.createOscillator = function () { const o = f.call(this); __toene.push(o); return o; };
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async t => { window.__kopie = t; } } }); });
+      const page = await ctx.newPage();
+      await page.goto(base, { waitUntil: 'load' }); await page.waitForTimeout(2600);
+      await setup(page, cfg); await onScanScreen(page);
+      return { ctx, page };
+    };
+    { // Aufbau
+      const { ctx, page } = await neu([]);
+      await tippe(page, '100000000001', 5);
+      await page.click('.raeume button:has-text("Bad")');
+      check('Räume: Antippen füllt den Standort', await page.inputValue('input[placeholder*="Keller"]') === 'Bad');
+      await page.click('text=Speichern'); await onScanScreen(page);
+      check('Ton: hoher Piep beim Erfassen', await page.evaluate(() => __toene.some(o => Math.round(o.frequency.value) === 1760)));
+      await tippe(page, '100000000002', 7);
+      check('Räume: bleibt beim nächsten Gerät stehen', await page.inputValue('input[placeholder*="Keller"]') === 'Bad');
+      await page.fill('input[placeholder*="defekt"]', 'läuft laut');
+      await page.click('text=Speichern'); await onScanScreen(page);
+      await page.click('text=Nummer eintippen'); await page.fill('#dlgin', '100000000001'); await page.click('#dlgok'); await page.waitForTimeout(200);
+      check('Ton: tiefer Ton bei abgelehntem Scan', await page.evaluate(() => __toene.some(o => Math.round(o.frequency.value) === 240)));
+      await page.click('button:has-text("Liste (")'); await page.click('text=Abschließen');
+      await page.click('text=Berichtstext für die TT-App');
+      await page.click('text=Text kopieren'); await page.waitForTimeout(200);
+      const b = await page.evaluate(() => window.__kopie || '');
+      check('Bericht: Geräte je Raum gezählt', /Bad: TRO Aufbau 2x Kondenstrockner/.test(b) && b.includes('läuft laut') && b.includes('noch auszuführende Arbeiten:\nTRO Abbau'));
+      check('Bericht: nichts dazugedichtet', !/Schutz und Bewegung|FM/.test(b));
+      await page.evaluate(() => go('setup'));
+      await ctx.setOffline(true);
+      await page.click('text=Offene Baustellen'); await page.waitForSelector('.arow');
+      check('Baustellen: ohne Netz zählt der Handy-Stand', /2 Geräte.*Bad/.test(await page.$eval('.arow', e => e.textContent.replace(/\s+/g, ' '))) && /Stand vom Handy/.test(await page.textContent('#app')));
+      await ctx.setOffline(false);
+      await page.evaluate(() => go('setup'));
+      await page.click('.seg button:text-is("Aus")');
+      const vorher = await page.evaluate(() => __toene.length);
+      await page.evaluate(() => piep(true));
+      check('Ton: abschaltbar', await page.evaluate(() => __toene.length) === vorher);
+      await ctx.close();
+    }
+    { // Abbau
+      const { ctx, page } = await neu([
+        { geraet_inventarnummer: '200000000001', zaehlerstand_start: 100, standort: 'Bad', aufbau_datum: vor(10) },
+        { geraet_inventarnummer: '200000000002', zaehlerstand_start: 100, standort: 'Keller', aufbau_datum: vor(10) }], { modus: 'abbau' });
+      await page.click('.fehltbtn');
+      check('Abhakliste: nach Räumen gruppiert', (await page.$$eval('.raum', e => e.map(x => x.textContent))).join() === 'Bad,Keller');
+      await page.click('button.row[data-code="200000000001"]');
+      await page.waitForSelector('.typen, .pad'); if (await page.$('.typen')) await page.click(typ);
+      for (const z of '5000') await page.click(`.pad button:text-is("${z}")`);
+      await page.click('text=Speichern'); await page.waitForTimeout(300);
+      check('Warnung: mehr kWh als in der Standzeit möglich', /Steckdose/.test(await page.$eval('#dlgtext', e => e.textContent)));
+      await page.click('#dlg button:has-text("Abbrechen")');
+      await page.click('.pad button:text-is("C")'); for (const z of '400') await page.click(`.pad button:text-is("${z}")`);
+      await page.click('text=Speichern'); await onScanScreen(page);
+      check('Warnung: normaler Verbrauch läuft ohne Rückfrage durch', !await page.evaluate(() => document.getElementById('dlg').open));
+      await page.click('.fehltbtn');
+      check('Abhakliste: Erledigtes ist abgehakt', await page.$$eval('.row.fertig', e => e.length) === 1);
+      await page.click('text=Weiter scannen'); await page.click('button:has-text("Liste (")'); await page.click('text=Abschließen');
+      await page.click('text=Berichtstext für die TT-App');
+      const b = await page.inputValue('#bericht');
+      check('Bericht: Abbau mit Raum, Zähler und Rest', /Bad: TRO Abbau 1x/.test(b) && b.includes('200000000001: 400 kWh (Verbrauch 300 kWh)') && b.includes('TRO Abbau: 1 Gerät'));
+      await page.evaluate(() => go('setup'));
+      await page.click('text=Offene Baustellen'); await page.waitForSelector('.arow');
+      check('Baustellen: Rest vom Server mit Standzeit', /10 Tage.*1 Gerät · Keller/.test(await page.$eval('.arow', e => e.textContent.replace(/\s+/g, ' '))));
+      await page.click('.arow');
+      check('Baustellen: Antippen bereitet den Abbau vor', await page.inputValue('#p') !== '' && await page.$('.seg button[aria-pressed="true"]:text-is("Abbau")') !== null);
+      await ctx.close();
+    }
+  }
+
 } catch (e) {
   check('Testlauf ohne unerwartete Ausnahme', false);
   console.error('\nAusnahme:', e && e.message);

@@ -301,6 +301,21 @@ input[type=file]{display:none}
 .meta{font-size:16px;line-height:1.9;margin:16px 0;padding:14px 20px;color:var(--ink);
   border:1px solid var(--line);border-radius:var(--r);background:var(--card);box-shadow:var(--sc)}
 .meta b{display:inline-block;min-width:78px;color:var(--muted);font-weight:500}
+/* Räume antippen, Abhakliste, Bericht */
+.raeume{display:flex;flex-wrap:wrap;gap:8px;margin:-10px 0 20px}
+.raeume button{min-height:50px;padding:0 16px;border-radius:14px;border:1px solid var(--line);background:var(--card);
+  color:var(--ink);font-family:var(--sans);font-size:16px;font-weight:600;box-shadow:var(--sc);cursor:pointer}
+.raeume button[aria-pressed=true]{background:var(--glanz);color:var(--aufink)}
+.fehltbtn{min-height:48px;padding:0 14px;margin-left:4px;border-radius:14px;border:2px solid var(--coral);background:var(--card);
+  color:var(--rot);font-family:var(--sans);font-size:16px;font-weight:700;cursor:pointer}
+.raum{font-size:17px;margin:20px 0 8px}
+button.row{width:100%;text-align:left;cursor:pointer;color:var(--ink)}
+.row.fertig{box-shadow:none;background:transparent}
+.row.fertig .id{color:var(--muted)}
+.banner[onclick]{cursor:pointer}
+textarea{width:100%;min-height:300px;padding:16px 18px;border:1px solid var(--muted);border-radius:18px;resize:vertical;
+  background:var(--card);color:var(--ink);font-family:var(--mono);font-size:16px;line-height:1.5}
+textarea:focus{outline:3px solid var(--ink);outline-offset:-1px}
 .empty{font-size:16px;color:var(--muted);text-align:center;padding:40px 16px;line-height:1.6}
 .foot{font-size:14px;color:var(--muted);text-align:center;margin-top:18px;line-height:1.55}
 
@@ -892,6 +907,7 @@ function onScan(code){
   code=ohnePruefziffer(code);
   if(S.pending||!/^\d{6,14}$/.test(code)) return;
   app.classList.toggle("scanfehler",meine().some(r=>r.code===code)||(S.cfg.modus==="abbau"&&S.offen.length>0&&!S.offen.some(o=>o.geraet_inventarnummer===code))); // MOTION: nur Signal für motion.js
+  if(app.classList.contains("scanfehler")) piep(false);
   if(meine().some(r=>r.code===code)){toast("Schon erfasst: "+code);return}
   if(S.cfg.modus==="abbau"&&S.offen.length&&!S.offen.some(o=>o.geraet_inventarnummer===code)){
     toast("Gehört nicht zu diesem Projekt"); return;
@@ -900,7 +916,25 @@ function onScan(code){
   // Typ nur fragen, wenn er noch fehlt — bei bekannten Geräten passiert gar nichts.
   setTimeout(()=>{ go(brauchtTyp(code) ? "typ" : "wert"); }, ruhig?0:170);
 }
+/* Ton beim Scannen: hoch = erfasst, zweimal tief = abgelehnt. Abschaltbar im Setup.
+   Browser geben Ton erst nach dem ersten Antippen frei. */
+const TONKEY="torrek-scan.ton";
+let ton=null;
+const tonAn=()=>{try{return localStorage.getItem(TONKEY)!=="aus"}catch(e){return true}};
+function weckeTon(){ if(!tonAn()) return; try{ ton=ton||new (window.AudioContext||window.webkitAudioContext)();
+  if(ton.state!=="running") ton.resume().catch(()=>{}); }catch(e){} }
+addEventListener("pointerdown",weckeTon,{passive:true});
+function setTon(an){ try{localStorage.setItem(TONKEY,an?"an":"aus")}catch(e){} sichereSetupFelder(); if(an){weckeTon();piep(true)} render(); }
+function piep(gut){
+  if(!ton||!tonAn()) return;
+  try{ for(const [hz,ab,dauer] of gut?[[1760,0,.1]]:[[240,0,.13],[240,.19,.17]]){
+    const o=ton.createOscillator(), g=ton.createGain(), t=ton.currentTime+ab;
+    o.type=gut?"sine":"square"; o.frequency.value=hz;
+    g.gain.setValueAtTime(gut?.35:.14,t); g.gain.exponentialRampToValueAtTime(.001,t+dauer);
+    o.connect(g).connect(ton.destination); o.start(t); o.stop(t+dauer); } }catch(e){}
+}
 function treffer(){
+  piep(true);
   const b=document.getElementById("blitz"), st=document.querySelector(".stage");
   if(!ruhig){
     b.classList.remove("an"); void b.offsetWidth; b.classList.add("an");
@@ -1103,12 +1137,17 @@ function render(){
       <div class="seg">
         <button aria-pressed="${!ab}" onclick="setModus('aufbau')">Aufbau</button>
         <button aria-pressed="${ab}" onclick="setModus('abbau')">Abbau</button></div>
+      <label>Ton beim Scannen</label>
+      <div class="seg">
+        <button aria-pressed="${tonAn()}" onclick="setTon(true)">An</button>
+        <button aria-pressed="${!tonAn()}" onclick="setTon(false)">Aus</button></div>
       <label>Darstellung</label>
       <div class="seg">
         <button aria-pressed="${themePref()==='auto'}" onclick="setTheme('auto')">Auto</button>
         <button aria-pressed="${themePref()==='light'}" onclick="setTheme('light')">Hell</button>
         <button aria-pressed="${themePref()==='dark'}" onclick="setTheme('dark')">Dunkel</button></div>
       <button class="btn primary" onclick="los()">Loslegen</button>
+      ${bekannteProjekte().length?`<button class="btn ghost" onclick="oeffneBaustellen()">Offene Baustellen</button>`:""}
       ${S.rows.length?`<button class="btn ghost" onclick="go('archiv')">Frühere Listen ansehen</button>`:""}`;
     return;
   }
@@ -1129,6 +1168,52 @@ function render(){
         </div>`).join("")+`</div>`
         :`<p class="empty">Auf diesem Gerät wurde noch nichts erfasst.</p>`}
       ${weg.length?`<button class="btn ghost" onclick="go('papierkorb')">Papierkorb (${weg.length})</button>`:""}`;
+    return;
+  }
+
+  if(S.screen==="baustellen"){
+    bar.innerHTML=`<button class="back" onclick="zurueck('setup')">‹</button><span class="crumb">Offene Baustellen</span>${netz}`;
+    const b=S.baustellen;
+    app.innerHTML=`<h1 style="font-size:22px">Hier stehen noch Geräte</h1>
+      <p class="sub">Baustellen, die dieses Handy kennt. Antippen, um den Abbau vorzubereiten.</p>
+      ${!b?`<p class="empty">Wird geladen …</p>`:`
+      ${b.live?"":`<div class="banner amber"><b>Stand vom Handy</b> Das Büro-Archiv ist gerade nicht erreichbar. Was Kollegen abgebaut haben, fehlt hier vielleicht.</div>`}
+      ${b.liste.length?b.liste.map((x,i)=>`
+        <div class="arow" role="button" tabindex="0" onclick="nutzeBaustelle(${i})">
+          <div class="top"><span class="aid">${esc(x.projekt)}</span><span class="pill">${x.tage===0?"seit heute":`${x.tage} ${nomen(x.tage,"Tag","Tage")}`}</span></div>
+          <div class="ameta">${x.mieter?esc(x.mieter)+" · ":""}${x.n} ${nomen(x.n,"Gerät","Geräte")}${x.raeume.length?" · "+x.raeume.map(esc).join(", "):""}</div>
+        </div>`).join(""):`<p class="empty">Nichts offen. Alles abgebaut.</p>`}`}`;
+    return;
+  }
+
+  if(S.screen==="offen"){
+    bar.innerHTML=`<button class="back" onclick="zurueck('scan')">‹</button><span class="crumb">Noch abzubauen</span>${pill}`;
+    const da=new Set(rows.map(r=>r.code)), gr={};
+    for(const o of S.offen) (gr[o.standort||"Ohne Raum"]=gr[o.standort||"Ohne Raum"]||[]).push(o);
+    const rest=fehlende().length;
+    app.innerHTML=`<h1 style="font-size:22px">${rest?`Noch ${rest} ${nomen(rest,"Gerät","Geräte")}`:"Alles abgebaut"}</h1>
+      <p class="sub">${S.offen.length-rest} von ${S.offen.length} erledigt. Etikett nicht lesbar? Gerät hier antippen.</p>
+      ${Object.keys(gr).sort((a,b)=>a.localeCompare(b,"de")).map(k=>`<h2 class="raum">${esc(k)}</h2>`+gr[k].map(o=>{
+        const c=o.geraet_inventarnummer, klein=[typName(c),o.mieter].filter(Boolean).map(esc).join(" · ");
+        const innen=`<span class="id">${esc(c)}${klein?`<small>${klein}</small>`:""}</span>`;
+        return da.has(c)?`<div class="row fertig"><span class="st s">✓</span>${innen}</div>`
+          :`<button class="row" data-code="${esc(c)}" onclick="onScan(this.dataset.code)">${innen}<span class="val">offen</span></button>`;}).join("")).join("")}
+      <button class="btn go" onclick="go('scan')">Weiter scannen</button>`;
+    return;
+  }
+
+  if(S.screen==="bericht"){
+    const b=S.bericht||{projekt:S.cfg.projekt,modus:S.cfg.modus,mieter:S.cfg.mieter,zurueck:"setup"};
+    const alle=rowsFuer(b.projekt,b.modus), jetzt=alle.filter(r=>tag(r.ts)===heute());
+    const teil=jetzt.length>0&&jetzt.length<alle.length;
+    bar.innerHTML=`<button class="back" onclick="zurueck('${b.zurueck}')">‹</button><span class="crumb">Bericht</span>
+      <span class="pill ${b.modus==="abbau"?"ab":""}">${b.modus==="abbau"?"Abbau":"Aufbau"}</span>`;
+    app.innerHTML=`<h1 style="font-size:22px">Text für die TT-App</h1>
+      <p class="sub">Nur was gescannt wurde. Schutz und Bewegung, Messungen und Befund ergänzt du hier selbst.</p>
+      ${teil?`<div class="seg"><button aria-pressed="${!b.alles}" onclick="S.bericht.alles=false;render()">Nur heute</button>
+        <button aria-pressed="${!!b.alles}" onclick="S.bericht.alles=true;render()">Ganze Liste</button></div>`:""}
+      <textarea id="bericht" spellcheck="false">${esc(berichtText(b.modus,teil&&!b.alles?jetzt:alle,b.mieter,b.projekt))}</textarea>
+      <button class="btn go" onclick="kopiereBericht()">Text kopieren</button>`;
     return;
   }
 
@@ -1170,6 +1255,7 @@ function render(){
         <span class="val korr" onclick="korrigiere('${r.local_id}')" title="Zählerstand korrigieren">${av&&r.diff!=null?fmt(r.diff):fmt(r.wert)}
           <small>${av&&r.diff!=null?"Differenz":"kWh"} ✎</small></span></div>`).join("")}
       <button class="btn primary" onclick="exportArchiv()">Excel erneut erzeugen</button>
+      <button class="btn ghost" onclick="zeigBericht('archivDetail')">Berichtstext für die TT-App</button>
       <button class="btn ghost" style="color:var(--rot);border-color:var(--rot)"
         onclick="listeLoeschen('${esc(sel.projekt)}','${sel.modus}')">Liste löschen</button>`;
     return;
@@ -1209,7 +1295,7 @@ function render(){
       <div id="camerr"></div>
       <p class="sub" style="text-align:center;margin:2px 0 8px">
         <b style="color:var(--acid);font-size:19px">${rows.length}</b> erfasst${
-        ab&&fehlt.length?` · <span style="color:var(--rot)">${fehlt.length} ${nomen(fehlt.length,"fehlt","fehlen")}</span>`:""}</p>
+        ab&&fehlt.length?` · <button class="fehltbtn" onclick="go('offen')">${fehlt.length} ${nomen(fehlt.length,"fehlt","fehlen")} ›</button>`:""}</p>
       <button id="torchbtn" class="btn ghost" onclick="toggleTorch()">${S.torch?"Licht aus":"Licht an"}</button>
       <button class="btn ghost" onclick="fotoScan()">Barcode vom Foto einlesen</button>
       <button class="btn ghost" onclick="tippen()">Nummer eintippen</button>
@@ -1246,6 +1332,8 @@ function render(){
     // Mieter des Aufbaus (Server), sonst mit dem zuletzt verwendeten.
     if(S.pending.mieter==null)
       S.pending.mieter=(ab&&mieterVon(S.pending.code))||S.aktMieter||S.cfg.mieter;
+    // Raum bleibt stehen, bis er gewechselt wird — wie der Mieter.
+    if(!ab&&S.pending.standort==null) S.pending.standort=S.aktRaum||"";
     app.innerHTML=`<span class="chip"><span class="dot"></span>${esc(S.pending.code)}</span>
       ${auf!=null?`<div class="banner amber"><b>Aufbau-Stand: ${fmt(auf)} kWh</b>
         Der jetzige Stand muss größer sein.</div>`:""}
@@ -1264,9 +1352,10 @@ function render(){
       <label style="margin-top:2px">Mieter (je Gerät änderbar)</label>
       <input type="text" value="${esc(S.pending.mieter||"")}" placeholder="Mieter dieser Wohnung"
         oninput="S.pending.mieter=this.value">
-      ${!ab?`<label style="margin-top:2px">Standort (optional)</label>
+      ${!ab?`<label style="margin-top:2px">Standort (bleibt, bis du wechselst)</label>
         <input type="text" value="${esc(S.pending.standort||"")}" placeholder="z. B. Keller links, EG Bad"
-          oninput="S.pending.standort=this.value">`:""}
+          oninput="S.pending.standort=this.value">
+        <div class="raeume">${raumListe().map((x,i)=>`<button aria-pressed="${x===S.pending.standort}" onclick="waehleRaum(${i})">${esc(x)}</button>`).join("")}</div>`:""}
       <label style="margin-top:2px">Notiz (optional)</label>
       <input type="text" value="${esc(S.pending.notiz||"")}" placeholder="z. B. defekt, läuft nicht"
         oninput="S.pending.notiz=this.value">
@@ -1280,7 +1369,7 @@ function render(){
     const fehlt=fehlende(), bad=rows.filter(r=>r.diff!=null&&r.diff<0);
     const err=rows.filter(r=>r.status==="error");
     app.innerHTML=`
-      ${fehlt.length?`<div class="banner red"><b>${fehlt.length} ${nomen(fehlt.length,"Gerät","Geräte")} noch nicht abgebaut</b>
+      ${fehlt.length?`<div class="banner red" role="button" tabindex="0" onclick="go('offen')"><b>${fehlt.length} ${nomen(fehlt.length,"Gerät","Geräte")} noch nicht abgebaut ›</b>
         ${fehlt.slice(0,5).map(fehltLabel).join(", ")}${fehlt.length>5?" …":""}</div>`:""}
       ${bad.length?`<div class="banner red"><b>Negative Differenz</b>
         ${bad.map(r=>esc(r.code)).join(", ")} — Zähler übergelaufen oder vertippt.</div>`:""}
@@ -1324,6 +1413,7 @@ function render(){
       <p class="meta"><b>Projekt</b> ${esc(S.cfg.projekt)}<br><b>Mieter</b> ${esc([...new Set(rows.map(r=>r.mieter).filter(Boolean))].join(", ")||S.cfg.mieter)}<br>
         <b>Datum</b> ${heute()}<br><b>Geräte</b> ${rows.length}</p>
       <button class="btn go" onclick="senden()">Excel erzeugen und ans Büro</button>
+      <button class="btn ghost" onclick="zeigBericht('senden')">Berichtstext für die TT-App</button>
       <button class="btn ghost" onclick="perMail()">Per E-Mail senden</button>
       <button class="btn ghost" onclick="go('setup')">Neue Liste</button>
       <p class="foot">Torrek Scan speichert getrennt von Torrek.<br>Die Excel ist der Zettel fürs Büro.</p>`;
@@ -1434,12 +1524,83 @@ async function los(){
   if(!S.cfg.code||!S.cfg.projekt){toast("Code und Projektnummer fehlen");return}
   localStorage.setItem(KEY,JSON.stringify(S.cfg));
   merkeBaustelle(S.cfg.projekt,S.cfg.mieter);
+  S.aktRaum="";
   S.aktMieter=S.cfg.mieter;          // Startwert; je Gerät änderbar, App merkt sich den letzten
   await ladeStammdaten();
   await ladeOffen();
   if(S.cfg.modus==="abbau"&&!S.offen.length&&navigator.onLine)
     toast("Kein offener Aufbau zu diesem Projekt");
   go("scan");
+}
+/* Räume: zuletzt benutzte zuerst, dann die üblichen. Rein lokal. */
+const RAUMKEY="torrek-scan.raeume", RAEUME=["Keller","Bad","Küche","Flur","Wohnzimmer","Schlafzimmer"];
+function letzteRaeume(){try{return JSON.parse(localStorage.getItem(RAUMKEY)||"[]")}catch(e){return[]}}
+const raumListe=()=>[...new Set([...letzteRaeume(),...RAEUME])].slice(0,9);
+function merkeRaum(x){ if(x) try{localStorage.setItem(RAUMKEY,JSON.stringify([...new Set([x,...letzteRaeume()])].slice(0,5)))}catch(e){} }
+function waehleRaum(i){ const x=raumListe()[i]; S.pending.standort=S.pending.standort===x?"":x; render(); }
+const typName=(code,id)=>{const t=S.typen.find(x=>x.id===(id||S.bekannt[code]));return t?t.bezeichnung:"";};
+
+/* Offene Baustellen: alle Projekte, die dieses Handy kennt. Fragt je Projekt die
+   vorhandene Aktion „projekt" ab; beim ersten Fehler zählt nur noch der Handy-Stand. */
+function bekannteProjekte(){
+  return [...new Set([...S.rows.filter(r=>!r.geloescht).sort((a,b)=>b.ts-a.ts).map(r=>r.projekt),
+    ...letzteLaden().map(l=>l.projekt)])].slice(0,15);
+}
+async function oeffneBaustellen(){
+  sichereSetupFelder(); S.baustellen=null; go("baustellen");
+  let live=navigator.onLine&&!!S.cfg.code; const liste=[];
+  for(const p of bekannteProjekte()){
+    let l=null;
+    if(live) try{ l=(await ruf({aktion:"projekt",projektnummer:p})).offen||[]; await DB.cput("offen:"+p,l); }catch(e){ live=false; }
+    const vomServer=!!l; l=[...(l||await DB.cget("offen:"+p)||[])];
+    const eigene=S.rows.filter(r=>r.projekt===p&&!r.geloescht);
+    for(const r of eigene) if(r.modus==="aufbau"&&!(vomServer&&r.status==="synced")&&!l.some(o=>o.geraet_inventarnummer===r.code))
+      l.push({geraet_inventarnummer:r.code,aufbau_datum:r.ts,standort:r.standort,mieter:r.mieter});
+    const weg=new Set(eigene.filter(r=>r.modus==="abbau").map(r=>r.code));
+    l=l.filter(o=>!weg.has(o.geraet_inventarnummer));
+    if(!l.length) continue;
+    const seit=Math.min(...l.map(o=>+new Date(o.aufbau_datum||Date.now())));
+    liste.push({projekt:p,n:l.length,seit,tage:Math.max(0,Math.floor((Date.now()-seit)/864e5)),
+      mieter:[...new Set(l.map(o=>o.mieter).filter(Boolean))].join(", "),
+      raeume:[...new Set(l.map(o=>o.standort).filter(Boolean))]});
+  }
+  S.baustellen={live,liste:liste.sort((a,b)=>a.seit-b.seit)};
+  if(S.screen==="baustellen") render();
+}
+function nutzeBaustelle(i){
+  const b=S.baustellen&&S.baustellen.liste[i]; if(!b) return;
+  S.cfg.projekt=b.projekt; S.cfg.mieter=b.mieter; S.cfg.modus="abbau";
+  go("setup"); toast("Abbau vorbereitet: "+b.projekt);
+}
+
+/* Berichtstext im Aufbau der TT-App. Enthält NUR Erfasstes — nichts, was
+   abgerechnet wird, wird dazugedichtet. */
+function berichtText(modus,rows,mieter,projekt){
+  const ab=modus==="abbau", orte=new Map(), bem=[];
+  for(const r of rows){
+    const ort=[r.mieter||mieter,r.standort].filter(Boolean).join(", ");
+    const typ=typName(r.code,r.geraetetyp_id)||"Gerät", o=orte.get(ort)||new Map();
+    o.set(typ,(o.get(typ)||0)+1); orte.set(ort,o);
+    if(ab) bem.push(`Zähler Gerät ${r.code}: ${fmt(r.wert)} kWh${r.diff!=null?` (Verbrauch ${fmt(r.diff)} kWh)`:""}`);
+    if(r.notiz) bem.push(`Gerät ${r.code}: ${r.notiz}`);
+  }
+  if(ab&&rows.some(r=>r.diff!=null)) bem.push(`Verbrauch gesamt: ${fmt(+rows.reduce((s,r)=>s+(Number(r.diff)||0),0).toFixed(2))} kWh`);
+  const arbeiten=[...orte].map(([ort,t])=>(ort?ort+": ":"")+(ab?"TRO Abbau ":"TRO Aufbau ")+[...t].map(([n,x])=>`${x}x ${n}`).join(" + "));
+  const rest=ab&&S.cfg.projekt===projekt?fehlende().length:0;
+  const offen=ab?(rest?`TRO Abbau: ${rest} ${nomen(rest,"Gerät","Geräte")}`:""):"TRO Abbau";
+  return [bem.length?"Bemerkungen:\n"+bem.join("\n"):"","geleistete Arbeiten:\n"+arbeiten.join("\n"),
+    offen?"noch auszuführende Arbeiten:\n"+offen:""].filter(Boolean).join("\n\n");
+}
+function zeigBericht(von){
+  const q=von==="archivDetail"?S.archivSel:S.cfg;
+  S.bericht={projekt:q.projekt,modus:q.modus,mieter:q.mieter==="mehrere Mieter"?"":q.mieter,zurueck:von};
+  go("bericht");
+}
+async function kopiereBericht(){
+  const t=$("bericht"); let ok=false;
+  try{ await navigator.clipboard.writeText(t.value); ok=true; }
+  catch(e){ t.focus(); t.select(); try{ ok=document.execCommand("copy"); }catch(_){} }
+  toast(ok?"Text kopiert — in der TT-App einfügen":"Kopieren ging nicht — Text lange antippen");
 }
 function refWert(code){const o=S.offen.find(x=>x.geraet_inventarnummer===code);
   return o?Number(o.zaehlerstand_start):null;}
@@ -1470,9 +1631,16 @@ function waehleTyp(id){
 // unplausiblem Zählerstand einmal klar nachfragen — fängt den häufigsten
 // Fehler ab (eine Ziffer zu viel) und die falsche Richtung im Abbau.
 // Kein Verbot: der Monteur kann bestätigen, wenn der Wert doch stimmt.
-function unplausibel(v,auf,modus){
+// Mit Aufbau-Datum zusätzlich: Eine 16-A-Steckdose schafft höchstens rund
+// 88 kWh am Tag. Ein Tag Puffer, weil offline Erfasstes später ankommt.
+function unplausibel(v,auf,modus,seit){
   if(modus==="abbau"&&auf!=null){
     if(v<auf) return `Der neue Stand ${fmt(v)} kWh ist kleiner als der Aufbau-Stand ${fmt(auf)} kWh. Ein Zähler zählt normalerweise nur hoch.`;
+    if(seit){
+      const tage=Math.max(0,(Date.now()-new Date(seit))/864e5), voll=Math.max(1,Math.round(tage));
+      if(v-auf>90*(tage+1)) return `${fmt(v-auf)} kWh in ${voll} ${nomen(voll,"Tag","Tagen")} — mehr, als eine normale Steckdose hergibt. Eine Ziffer zu viel?`;
+      if(v===auf&&tage>=1) return `Kein Verbrauch seit dem Aufbau vor ${voll} ${nomen(voll,"Tag","Tagen")}. Lief das Gerät, und ist es der richtige Zähler?`;
+    }
     if(v-auf>50000) return `Sehr großer Verbrauch: ${fmt(v-auf)} kWh (Aufbau ${fmt(auf)} → jetzt ${fmt(v)}). Eine Ziffer zu viel?`;
   }
   if(v>=1000000) return `Ungewöhnlich hoher Zählerstand: ${fmt(v)} kWh. Eine Ziffer zu viel?`;
@@ -1483,7 +1651,7 @@ function unplausibel(v,auf,modus){
 async function uebernehmen(){
   const v=parseInt(S.buf,10); if(isNaN(v))return;
   const auf=refWert(S.pending.code);
-  const warn=unplausibel(v,auf,S.cfg.modus);
+  const warn=unplausibel(v,auf,S.cfg.modus,(S.offen.find(o=>o.geraet_inventarnummer===S.pending.code)||{}).aufbau_datum);
   if(warn&&!await bestaetige("Sicher?",warn,"Trotzdem speichern",true)) return;
   // Roadmap #6: Foto-Erinnerung/-Pflicht (Stufe kommt vom Büro/Server).
   if(!S.pending.foto){
@@ -1492,10 +1660,11 @@ async function uebernehmen(){
     if(stufe==="hinweis"&&!await bestaetige("Kein Foto vom Zähler","Der Beleg fürs Büro fehlt. Ohne Foto speichern?","Ohne Foto speichern")) return;
   }
   const r={local_id:crypto.randomUUID(),code:S.pending.code,wert:v,foto:S.pending.foto||null,
-    geraetetyp_id:S.pending.geraetetyp_id||null,standort:(S.pending.standort||"").trim()||null,
+    geraetetyp_id:S.pending.geraetetyp_id||null,standort:(S.pending.standort||"").trim()||standortVon(S.pending.code)||null,
     notiz:(S.pending.notiz||"").trim()||null,
     projekt:S.cfg.projekt,mieter:(S.pending.mieter||"").trim()||S.cfg.mieter,
     modus:S.cfg.modus,status:"pending",ts:Date.now()};
+  if(r.modus==="aufbau"){ S.aktRaum=r.standort||""; merkeRaum(r.standort); }
   S.aktMieter=r.mieter;              // nächstes Gerät erbt den zuletzt genutzten Mieter
   if(auf!=null){r.auf=auf;r.diff=v-auf}
   S.rows.push(r); await DB.put(r);
