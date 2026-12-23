@@ -991,7 +991,7 @@ function onScan(code){
   if(S.pending||!/^\d{6,14}$/.test(code)) return;
   app.classList.toggle("scanfehler",meine().some(r=>r.code===code)||(S.cfg.modus==="abbau"&&S.offen.length>0&&!S.offen.some(o=>o.geraet_inventarnummer===code))); // MOTION: nur Signal für motion.js
   if(app.classList.contains("scanfehler")) piep(false);
-  if(meine().some(r=>r.code===code)){toast("Schon erfasst: "+code);return}
+  if(meine().some(r=>r.code===code)){const alt=meine().find(r=>r.code===code).ts; toast("Schon erfasst"+(tag(alt)===heute()?"":" am "+tag(alt))+": "+code);return}
   if(S.cfg.modus==="abbau"&&S.offen.length&&!S.offen.some(o=>o.geraet_inventarnummer===code)){
     toast("Gehört nicht zu diesem Projekt"); return;
   }
@@ -1088,11 +1088,31 @@ const shrink=file=>new Promise(res=>{const img=new Image(),u=URL.createObjectURL
     c.getContext("2d").drawImage(img,0,0,c.width,c.height);URL.revokeObjectURL(u);
     res(c.toDataURL("image/jpeg",0.7))};img.src=u;});
 
+/* Mehrere Einsätze im selben Projekt (z. B. zweiter Aufbau Monate später): Liste,
+   Excel, Mail und Bericht nehmen von allein nur den letzten Tag. Umschalten geht
+   über die Tages-Knöpfe; gewählt wird je Projekt und Modus. */
+const tageVon=l=>[...new Set(l.map(r=>tag(r.ts)))].reverse();
+function gewaehlterTag(projekt,modus){
+  const t=tageVon(rowsFuer(projekt,modus)), w=S.tagWahl;
+  return w&&w.k===kern(projekt)+"|"+modus&&(w.tag==="alle"||t.includes(w.tag))?w.tag:t[0];
+}
+function auswahl(projekt=S.cfg.projekt,modus=S.cfg.modus){
+  const l=rowsFuer(projekt,modus), t=gewaehlterTag(projekt,modus);
+  return t==="alle"?l:l.filter(r=>tag(r.ts)===t);
+}
+function waehleTag(projekt,modus,t){ S.tagWahl={k:kern(projekt)+"|"+modus,tag:t}; render(); }
+function tagLeiste(projekt=S.cfg.projekt,modus=S.cfg.modus){
+  const l=rowsFuer(projekt,modus), t=tageVon(l); if(t.length<2) return "";
+  const w=gewaehlterTag(projekt,modus);
+  const knopf=(x,text)=>`<button aria-pressed="${x===w}" data-p="${esc(projekt)}" onclick="waehleTag(this.dataset.p,'${modus}','${x}')">${text}</button>`;
+  return `<label>Welcher Einsatz?</label><div class="raeume" style="margin-top:0">${
+    t.slice(0,6).map(x=>knopf(x,`${x===heute()?"Heute":x} (${l.filter(r=>tag(r.ts)===x).length})`)).join("")}${knopf("alle",`Alle (${l.length})`)}</div>`;
+}
 /* ================= Excel ================= */
 // Parameterisiert nach Projekt+Modus, damit auch archivierte Listen exportierbar
 // sind. Datum je Zeile = echter Erfassungs-Tag (r.ts), nicht „heute".
 function wbFuer(projekt,modus,mieter){
-  const ab=modus==="abbau", rows=rowsFuer(projekt,modus);
+  const ab=modus==="abbau", rows=auswahl(projekt,modus);
   const listenTag=rows.length?tag(rows[0].ts):heute();
   // Mehrere Mieter je Liste: der Mieter steht je Zeile; der Kopf sagt ehrlich,
   // wenn es mehrere sind, statt einen einzelnen zu behaupten.
@@ -1111,7 +1131,8 @@ function wbFuer(projekt,modus,mieter){
   const b=XLSX.utils.book_new();XLSX.utils.book_append_sheet(b,ws,"Geräteliste");return b;
 }
 const wb=()=>wbFuer(S.cfg.projekt,S.cfg.modus,S.cfg.mieter);
-const fnameFuer=(projekt,modus)=>`Geraeteliste_${String(projekt).replace(/\s+/g,"")}_${modus==="abbau"?"Abbau":"Aufbau"}.xlsx`;
+const fnameFuer=(projekt,modus)=>`Geraeteliste_${String(projekt).replace(/\s+/g,"")}_${modus==="abbau"?"Abbau":"Aufbau"}${
+  tageVon(rowsFuer(projekt,modus)).length>1&&gewaehlterTag(projekt,modus)!=="alle"?"_"+gewaehlterTag(projekt,modus).split(".").reverse().map(x=>x.padStart(2,"0")).join("-"):""}.xlsx`;
 const XLSX_MIME="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 // Excel rausgeben — EIN robuster Weg für Liste UND Büro-Archiv.
 // Wichtig: nie stillschweigend nichts tun. Reihenfolge:
@@ -1140,7 +1161,7 @@ async function excelRaus(buch,fn,titel,text){
 }
 // FR-SCAN-050/052: Excel als Zettel fürs Büro — teilen, sonst Download.
 async function sendenFuer(projekt,modus,mieter){
-  const ab=modus==="abbau", rows=rowsFuer(projekt,modus);
+  const ab=modus==="abbau", rows=auswahl(projekt,modus);
   if(!rows.length){ toast("Diese Liste ist leer — nichts zu exportieren"); return; }
   const sum=rows.reduce((x,r)=>x+(Number(r.diff)||0),0);
   const listenTag=tag(rows[0].ts);
@@ -1158,7 +1179,7 @@ async function senden(){ return sendenFuer(S.cfg.projekt,S.cfg.modus,S.cfg.miete
 //    FERTIGEN Mail-Entwurf öffnen (Betreff + alle Zahlen im Text, Empfänger aus
 //    der Büro-Einstellung) — nur noch die Datei aus Downloads anhängen.
 function mailtoFuer(projekt,modus,mieterFallback){
-  const ab=modus==="abbau", rows=rowsFuer(projekt,modus);
+  const ab=modus==="abbau", rows=auswahl(projekt,modus);
   const sum=rows.reduce((x,r)=>x+(Number(r.diff)||0),0);
   const listenTag=rows.length?tag(rows[0].ts):heute();
   const betreff=`Geräteliste ${projekt} — ${ab?"Abbau":"Aufbau"} ${listenTag}`;
@@ -1305,15 +1326,12 @@ function render(){
 
   if(S.screen==="bericht"){
     const b=S.bericht||{projekt:S.cfg.projekt,modus:S.cfg.modus,mieter:S.cfg.mieter,zurueck:"setup"};
-    const alle=rowsFuer(b.projekt,b.modus), jetzt=alle.filter(r=>tag(r.ts)===heute());
-    const teil=jetzt.length>0&&jetzt.length<alle.length;
     bar.innerHTML=`<button class="back" onclick="zurueck('${b.zurueck}')">‹</button><span class="crumb">Bericht</span>
       <span class="pill ${b.modus==="abbau"?"ab":""}">${b.modus==="abbau"?"Abbau":"Aufbau"}</span>`;
     app.innerHTML=`<h1 style="font-size:22px">Text für die TT-App</h1>
       <p class="sub">Nur was gescannt wurde. Schutz und Bewegung, Messungen und Befund ergänzt du hier selbst.</p>
-      ${teil?`<div class="seg"><button aria-pressed="${!b.alles}" onclick="S.bericht.alles=false;render()">Nur heute</button>
-        <button aria-pressed="${!!b.alles}" onclick="S.bericht.alles=true;render()">Ganze Liste</button></div>`:""}
-      <textarea id="bericht" spellcheck="false">${esc(berichtText(b.modus,teil&&!b.alles?jetzt:alle,b.mieter,b.projekt))}</textarea>
+      ${tagLeiste(b.projekt,b.modus)}
+      <textarea id="bericht" spellcheck="false">${esc(berichtText(b.modus,auswahl(b.projekt,b.modus),b.mieter,b.projekt))}</textarea>
       <button class="btn go" onclick="kopiereBericht()">Text kopieren</button>`;
     return;
   }
@@ -1337,13 +1355,13 @@ function render(){
   }
 
   if(S.screen==="archivDetail"){
-    const sel=S.archivSel||{}, av=sel.modus==="abbau", rows=rowsFuer(sel.projekt,sel.modus);
+    const sel=S.archivSel||{}, av=sel.modus==="abbau", rows=auswahl(sel.projekt,sel.modus);
     bar.innerHTML=`<button class="back" onclick="zurueck('archiv')">‹</button>
       <span class="crumb">${esc(sel.projekt)}</span><span class="pill ${av?"ab":""}">${av?"Abbau":"Aufbau"}</span>`;
     const sum=rows.reduce((x,r)=>x+(Number(r.diff)||0),0);
     const vonTag=rows.length?tag(rows[0].ts):"—", bisTag=rows.length?tag(rows[rows.length-1].ts):"—";
     const multiM=new Set(rows.map(r=>r.mieter).filter(Boolean)).size>1;
-    app.innerHTML=`
+    app.innerHTML=`${tagLeiste(sel.projekt,sel.modus)}
       <p class="meta"><b>Projekt</b> ${esc(sel.projekt)}<br><b>Mieter</b> ${esc(sel.mieter||'—')}<br>
         <b>Erfasst</b> ${vonTag}${vonTag!==bisTag?' – '+bisTag:''}<br><b>Geräte</b> ${rows.length}</p>
       ${av?`<div class="total"><div class="cap">Verbrauch gesamt</div>
@@ -1386,6 +1404,7 @@ function render(){
   }
 
   if(S.screen==="scan"){
+    const heuteN=rows.filter(r=>tag(r.ts)===heute()).length;
     bar.innerHTML=`<button class="back" onclick="zurueck('setup')">‹</button>
       <span class="crumb">${esc(S.cfg.projekt)}</span>${pill}${netz}`;
     const fehlt=fehlende();
@@ -1395,12 +1414,12 @@ function render(){
       <p class="scancap">Etikett in den Rahmen — geht auch vom Foto</p>
       <div id="camerr"></div>
       <p class="sub" style="text-align:center;margin:2px 0 8px">
-        <b style="color:var(--acid);font-size:19px">${rows.length}</b> erfasst${
+        <b style="color:var(--acid);font-size:19px">${heuteN}</b> ${rows.length>heuteN?`heute · ${rows.length-heuteN} von früher`:"erfasst"}${
         ab&&fehlt.length?` · <button class="fehltbtn" onclick="go('offen')">${fehlt.length} ${nomen(fehlt.length,"fehlt","fehlen")} ›</button>`:""}</p>
       <button id="torchbtn" class="btn ghost" onclick="toggleTorch()">${S.torch?"Licht aus":"Licht an"}</button>
       <button class="btn ghost" onclick="fotoScan()">Barcode vom Foto einlesen</button>
       <button class="btn ghost" onclick="tippen()">Nummer eintippen</button>
-      <button class="btn primary" onclick="go('liste')">Liste (${rows.length})</button>`;
+      <button class="btn primary" onclick="go('liste')">Liste (${auswahl().length})</button>`;
     startCam(); return;
   }
 
@@ -1465,11 +1484,12 @@ function render(){
   }
 
   if(S.screen==="liste"){
+    const rows=auswahl();
     bar.innerHTML=`<button class="back" onclick="zurueck('scan')">‹</button>
       <span class="crumb">${rows.length} ${nomen(rows.length,"Gerät","Geräte")}</span>${pill}${netz}`;
     const fehlt=fehlende(), bad=rows.filter(r=>r.diff!=null&&r.diff<0);
     const err=rows.filter(r=>r.status==="error");
-    app.innerHTML=`
+    app.innerHTML=`${tagLeiste()}
       ${fehlt.length?`<div class="banner red" role="button" tabindex="0" onclick="go('offen')"><b>${fehlt.length} ${nomen(fehlt.length,"Gerät","Geräte")} noch nicht abgebaut ›</b>
         ${fehlt.slice(0,5).map(fehltLabel).join(", ")}${fehlt.length>5?" …":""}</div>`:""}
       ${bad.length?`<div class="banner red"><b>Negative Differenz</b>
@@ -1493,14 +1513,17 @@ function render(){
   }
 
   if(S.screen==="senden"){
+    const rows=auswahl(), ganz=meine();
     bar.innerHTML=`<button class="back" onclick="zurueck('liste')">‹</button>
       <span class="crumb">Abschließen</span>${pill}${netz}`;
     const fehlt=fehlende(), sum=rows.reduce((x,r)=>x+(Number(r.diff)||0),0);
     const neu=rows.filter(r=>r.neu).length, offenX=rows.filter(wartet).length;
-    app.innerHTML=`
-      ${ab?`<div class="total"><div class="cap">Verbrauch gesamt</div>
+    app.innerHTML=`${tagLeiste()}
+      ${ab?`<div class="total"><div class="cap">Verbrauch ${rows.length<ganz.length?"dieser Tag":"gesamt"}</div>
         <div class="big" id="sum">0<span>kWh</span></div>
-        <div class="note">Aus ${rows.length} ${nomen(rows.length,"Gerät","Geräten")}. Das ist die Zahl für den Strombrief.</div></div>`
+        <div class="note">Aus ${rows.length} ${nomen(rows.length,"Gerät","Geräten")}. ${rows.length<ganz.length
+          ?`Ganzes Projekt: ${fmt(+ganz.reduce((x,r)=>x+(Number(r.diff)||0),0).toFixed(2))} kWh aus ${ganz.length} Geräten.`
+          :"Das ist die Zahl für den Strombrief."}</div></div>`
       :`<div class="banner green"><b>Aufbau-Liste steht</b>
         ${rows.length} Startstände. Beim Abbau rechnet die App die Differenz.</div>`}
       ${offenX?`<div class="banner amber"><b>${offenX} noch nicht gesendet</b>
@@ -1512,7 +1535,7 @@ function render(){
       ${neu?`<div class="banner amber"><b>${neu} ${nomen(neu,"neues Gerät","neue Geräte")}</b>
         ${nomen(neu,"Stand","Standen")} noch nicht im Bestand.</div>`:""}
       <p class="meta"><b>Projekt</b> ${esc(S.cfg.projekt)}<br><b>Mieter</b> ${esc([...new Set(rows.map(r=>r.mieter).filter(Boolean))].join(", ")||S.cfg.mieter)}<br>
-        <b>Datum</b> ${heute()}<br><b>Geräte</b> ${rows.length}</p>
+        <b>Datum</b> ${rows.length?[...new Set([tag(rows[0].ts),tag(rows[rows.length-1].ts)])].join(" – "):heute()}<br><b>Geräte</b> ${rows.length}</p>
       <button class="btn go" onclick="senden()">Excel erzeugen und ans Büro</button>
       <button class="btn ghost" onclick="zeigBericht('senden')">Berichtstext für die TT-App</button>
       <button class="btn ghost" onclick="perMail()">Per E-Mail senden</button>

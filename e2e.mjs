@@ -1055,6 +1055,32 @@ try {
     await ctx.close();
   }
 
+  // ============ Szenario Y — zweiter Aufbau Monate später: nur der letzte Einsatz geht raus ============
+  {
+    const ctx = await browser.newContext({ viewport: { width: 420, height: 900 } });
+    await mockFn(ctx);
+    const page = await ctx.newPage();
+    await page.goto(base, { waitUntil: 'load' }); await page.waitForTimeout(2600);
+    await setup(page); await onScanScreen(page);
+    await page.evaluate(async () => { const alt = Date.now() - 90 * 864e5;
+      for (const [c, ts] of [['500000000001', alt], ['500000000002', alt + 1], ['500000000003', Date.now()]]) {
+        const r = { local_id: crypto.randomUUID(), code: c, wert: 5, projekt: S.cfg.projekt, mieter: 'M', modus: 'aufbau', status: 'synced', ts }; S.rows.push(r); await DB.put(r); }
+      render(); });
+    check('Einsatz: Scanner trennt heute und früher', /1 heute · 2 von früher/.test((await page.textContent('#app')).replace(/\s+/g, ' ')));
+    await page.click('button:has-text("Liste (1)")');
+    check('Einsatz: Liste zeigt nur den letzten Tag', await page.$$eval('.row', e => e.length) === 1);
+    await page.click('text=Abschließen');
+    const inhalt = () => page.evaluate(() => JSON.stringify(XLSX.utils.sheet_to_json(wb().Sheets['Geräteliste'], { header: 1 })));
+    const x = await inhalt();
+    check('Einsatz: Excel nur mit den neuen Geräten', x.includes('500000000003') && !x.includes('500000000001'));
+    check('Einsatz: Mail nur mit den neuen Geräten', await page.evaluate(() => { const m = decodeURIComponent(mailtoFuer(S.cfg.projekt, 'aufbau', '')); return m.includes('Geräte: 1') && !m.includes('500000000001'); }));
+    check('Einsatz: Dateiname trägt das Datum', await page.evaluate(() => /_Aufbau_\d{4}-\d\d-\d\d\.xlsx$/.test(fnameFuer(S.cfg.projekt, 'aufbau'))));
+    await page.click('.raeume button:has-text("Alle (3)")');
+    const y = await inhalt();
+    check('Einsatz: „Alle" nimmt weiterhin die ganze Liste', y.includes('500000000001') && y.includes('500000000003'));
+    await ctx.close();
+  }
+
 } catch (e) {
   check('Testlauf ohne unerwartete Ausnahme', false);
   console.error('\nAusnahme:', e && e.message);
