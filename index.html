@@ -611,7 +611,7 @@ DB.cget=async(k)=>{const r=await tx("cache","readonly",s=>s.get(k));return r?r.v
 
 /* ================= Zustand ================= */
 let S={screen:"setup",cfg:{code:"",projekt:"",mieter:"",modus:"aufbau"},
-       rows:[],pending:null,buf:"",reader:null,stream:null,offen:[],sync:false,
+       rows:[],pending:null,buf:"",reader:null,stream:null,offen:[],offenStand:0,offenLive:false,fragt:false,sync:false,
        typen:[],bekannt:{},einst:{},zurueck:false,archivSel:null,serverVerlauf:null};
 const $=id=>document.getElementById(id), bar=$("bar"), app=$("app");
 const fmt=n=>Number(n).toLocaleString("de-DE",{maximumFractionDigits:0});
@@ -684,12 +684,55 @@ async function teileEinladung(){
   if(navigator.share){ try{ await navigator.share({title:"Torrek Scan einrichten",url}); return; }catch(e){ if(e&&e.name==="AbortError") return; } }
   try{ await navigator.clipboard.writeText(url); toast("Link kopiert"); }catch(e){ toast("Teilen ging nicht — bitte den QR-Code nutzen"); }
 }
+// Auch beim Aufbau: nur der Server weiß, ob ein Kollege das Gerät schon abgebaut hat.
 async function ladeOffen(){
-  if(S.cfg.modus!=="abbau"||!navigator.onLine) { S.offen=await DB.cget("offen:"+S.cfg.projekt)||[]; return; }
-  try{
-    const j=await ruf({aktion:"projekt",projektnummer:S.cfg.projekt});
-    S.offen=j.offen||[]; await DB.cput("offen:"+S.cfg.projekt,S.offen);
-  }catch(e){ S.offen=await DB.cget("offen:"+S.cfg.projekt)||[]; }
+  const p=S.cfg.projekt, t=Date.now(); S.offenLive=false;
+  if(navigator.onLine) try{
+    const j=await ruf({aktion:"projekt",projektnummer:p});
+    S.offen=j.offen||[]; S.offenStand=t; S.offenLive=true;
+    await DB.cput("offen:"+p,S.offen); await DB.cput("offenStand:"+p,t); return;
+  }catch(e){ S.offenLive=false; }
+  S.offen=await DB.cget("offen:"+p)||[]; S.offenStand=await DB.cget("offenStand:"+p)||0;
+}
+/* ================= Runden =================
+   Dasselbe Gerät kann im selben Projekt mehrmals auf- und abgebaut werden. Es zählt
+   deshalb nie „Nummer kommt vor", sondern immer, was zuletzt passiert ist. */
+const kam=o=>+new Date(o.aufbau_datum||0);
+// Je Gerät der letzte eigene Aufbau und Abbau in diesem Projekt.
+function eigenStand(p=S.cfg.projekt){
+  const m=new Map();
+  for(const modus of ["aufbau","abbau"]) for(const r of rowsFuer(p,modus)){
+    if(!m.has(r.code)) m.set(r.code,{}); m.get(r.code)[modus]=r; }
+  return m;
+}
+const vomServer=code=>S.offen.filter(x=>x.geraet_inventarnummer===code).sort((a,b)=>kam(b)-kam(a))[0]||null;
+// Eigener Aufbau war gesendet, der Server führt ihn danach nicht mehr als offen → abgebaut.
+const serverZu=r=>r.status==="synced"&&(r.gesendet||0)<S.offenStand&&!vomServer(r.code);
+// Der Aufbau, zu dem ein Abbau jetzt gehört: Serverliste, außer der eigene Wiederaufbau ist neuer.
+function offenBei(code,m=eigenStand()){
+  const o=vomServer(code), {aufbau:auf,abbau:ab}=m.get(code)||{};
+  const neuer=auf&&(o?auf.ts>kam(o):auf.wieder||(ab&&auf.ts>ab.ts));
+  return neuer&&!serverZu(auf)
+    ?{geraet_inventarnummer:code,zaehlerstand_start:auf.wert,aufbau_datum:auf.ts,standort:auf.standort,mieter:auf.mieter}:o;
+}
+const offeneListe=(m=eigenStand())=>[...new Set([...S.offen.map(o=>o.geraet_inventarnummer),...m.keys()])].map(c=>offenBei(c,m)).filter(Boolean);
+// Abbau: für den jetzt offenen Aufbau schon erfasst?
+function abgebaut(code,m=eigenStand()){
+  const ab=(m.get(code)||{}).abbau, o=offenBei(code,m);
+  return ab&&!(o&&kam(o)>ab.ts)?ab.ts:0;
+}
+// Aufbau: Steht das Gerät gerade? sicher=false heißt, ein Kollege könnte es ohne unser Wissen
+// abgebaut haben. Aufbau von heute gilt als sicher, sonst fragt die Kamera nach jedem Speichern.
+function steht(code){
+  const o=vomServer(code), {aufbau:auf,abbau:ab}=eigenStand().get(code)||{}, bis=ab?ab.ts:0;
+  const seit=Math.max(o&&kam(o)>=bis?kam(o)||1:0,auf&&auf.ts>=bis&&!serverZu(auf)?auf.ts:0);
+  return {seit,sicher:(navigator.onLine&&S.offenLive)||tag(seit)===heute(),
+    davor:Math.max(o?kam(o):0,auf?auf.ts:0,bis)||null};
+}
+// 0 = darf erfasst werden, sonst der Zeitpunkt der vorhandenen Erfassung.
+function belegt(code){
+  if(S.cfg.modus==="abbau") return abgebaut(code);
+  const s=steht(code); return s.sicher?s.seit:0;
 }
 // Typenliste + bekannte Geräte cachen, damit die App offline weiß,
 // ob ein Barcode neu ist und nach dem Typ gefragt werden muss.
@@ -718,30 +761,36 @@ const brauchtTyp=code=>!S.bekannt[code];
 async function syncen(){
   if(S.sync||!navigator.onLine) return;
   sichereSetupFelder(); S.sync=true; render();
-  const warten=S.rows.filter(wartet); let nr=0;
+  const warten=S.rows.filter(wartet), haengt=new Set(); let nr=0;
   for(const r of warten){
     const st=$("sendstand"); if(st) st.textContent=`Sendet … ${++nr} von ${warten.length}`;
+    // Reihenfolge je Gerät: hängt der Abbau, darf der Aufbau danach nicht vorher ankommen.
+    const geraet=kern(r.projekt)+"|"+r.code;
+    if(r.status!=="korrektur"&&haengt.has(geraet)) continue;
+    const korrektur=r.status==="korrektur";
     try{
       // Korrektur einer bereits gesendeten Zeile: eigener Auftrag statt erfassen
       // (erfassen würde als „doppelt" abgewiesen und nichts ändern).
-      if(r.status==="korrektur"){
+      if(korrektur){
         const j=await ruf({aktion:"korrigieren",local_id:r.local_id,kwh:r.wert,code:r.code});
-        r.status="synced"; r.fehler=null;
+        r.status="synced"; r.fehler=null; r.gesendet=Date.now();
         if(j.differenz!=null) r.diff=j.differenz;
         await DB.put(r); continue;
       }
       const j=await ruf({aktion:"erfassen",code:r.code,projektnummer:r.projekt,mieter:r.mieter,
         modus:r.modus,kwh:r.wert,foto:r.foto||null,local_id:r.local_id,
         typ_id:r.geraetetyp_id||null,standort:r.standort||null,notiz:r.notiz||null,
+        ...(r.wieder?{wieder:new Date(r.wieder).toISOString()}:{}),
         erfasst_am:new Date(r.ts).toISOString()});   // echter Zeitpunkt, auch wenn erst Tage später gesendet wird
       S.codeFalsch=false; merk(OKKEY,S.cfg.code);
-      r.status="synced"; r.fehler=null; r.neu=j.geraet_neu_angelegt||false;
+      r.status="synced"; r.fehler=null; r.gesendet=Date.now(); r.neu=j.geraet_neu_angelegt||false;
       if(j.differenz!=null) r.diff=j.differenz;
       if(j.foto_ok) r.foto=null;         // Platz erst freigeben, wenn der Server das Foto bestätigt
       if(r.geraetetyp_id){ S.bekannt[r.code]=r.geraetetyp_id; await DB.cput("bekannt",S.bekannt); }
       await DB.put(r);
     }catch(e){
       r.status="error"; r.fehler=e.message; await DB.put(r);
+      if(!korrektur&&!(r.modus==="abbau"&&e.status===409)) haengt.add(geraet);
       if(e.status===401){ S.codeFalsch=true; break; }   // falscher Code: gar nicht erst weiterrennen
     }
   }
@@ -988,14 +1037,33 @@ function ohnePruefziffer(code){
 // im Abbau nur Geräte, die zu diesem Projekt gehören.
 function onScan(code){
   code=ohnePruefziffer(code);
-  if(S.pending||!/^\d{6,14}$/.test(code)) return;
-  app.classList.toggle("scanfehler",meine().some(r=>r.code===code)||(S.cfg.modus==="abbau"&&S.offen.length>0&&!S.offen.some(o=>o.geraet_inventarnummer===code))); // MOTION: nur Signal für motion.js
+  if(S.pending||S.fragt||!/^\d{6,14}$/.test(code)) return;
+  app.classList.toggle("scanfehler",!!belegt(code)||(S.cfg.modus==="abbau"&&S.offen.length>0&&!offenBei(code))); // MOTION: nur Signal für motion.js
   if(app.classList.contains("scanfehler")) piep(false);
-  if(meine().some(r=>r.code===code)){const alt=meine().find(r=>r.code===code).ts; toast("Schon erfasst"+(tag(alt)===heute()?"":" am "+tag(alt))+": "+code);return}
-  if(S.cfg.modus==="abbau"&&S.offen.length&&!S.offen.some(o=>o.geraet_inventarnummer===code)){
+  const alt=belegt(code);
+  if(alt){ toast("Schon erfasst"+(alt<2||tag(alt)===heute()?"":" am "+tag(alt))+": "+code); pruefeNach(code); return }
+  if(S.cfg.modus==="abbau"&&S.offen.length&&!offenBei(code)){
     toast("Gehört nicht zu diesem Projekt"); return;
   }
-  treffer(); stopCam(); S.pending={code}; S.buf="";
+  if(S.cfg.modus==="abbau") return nimm(code);
+  const s=steht(code);
+  if(s.seit) return frageAbbau(code,s);
+  nimm(code,s.davor);
+}
+// Blockt der Aufbau, kann ein Kollege inzwischen abgebaut haben: Server frisch fragen, dann neu entscheiden.
+async function pruefeNach(code){
+  if(S.cfg.modus!=="aufbau"||!navigator.onLine) return;
+  const screen=S.screen; await ladeOffen();
+  if(S.screen===screen&&S.cfg.modus==="aufbau"&&!belegt(code)) onScan(code);
+}
+// Ohne Netz weiß die App nicht, ob schon abgebaut wurde: fragen statt blocken.
+async function frageAbbau(code,s){
+  S.fragt=true;
+  const ja=await bestaetige("Schon abgebaut?",`${code} wurde ${s.seit>1?"am "+tag(s.seit)+" ":""}hier aufgebaut. Ohne Verbindung sieht die App nicht, ob es inzwischen abgebaut wurde.`,"Ja, neu aufbauen").finally(()=>{S.fragt=false});
+  if(ja&&!S.pending&&S.screen==="scan"&&S.cfg.modus==="aufbau") nimm(code,s.davor);
+}
+function nimm(code,wieder=null){
+  treffer(); stopCam(); S.pending={code,wieder}; S.buf="";
   // Typ nur fragen, wenn er noch fehlt — bei bekannten Geräten passiert gar nichts.
   setTimeout(()=>{ go(brauchtTyp(code) ? "typ" : "wert"); }, ruhig?0:170);
 }
@@ -1310,15 +1378,15 @@ function render(){
 
   if(S.screen==="offen"){
     bar.innerHTML=`<button class="back" onclick="zurueck('scan')">‹</button><span class="crumb">Noch abzubauen</span>${pill}`;
-    const da=new Set(rows.map(r=>r.code)), gr={};
-    for(const o of S.offen) (gr[o.standort||"Ohne Raum"]=gr[o.standort||"Ohne Raum"]||[]).push(o);
+    const m=eigenStand(), alle=offeneListe(m), gr={};
+    for(const o of alle) (gr[o.standort||"Ohne Raum"]=gr[o.standort||"Ohne Raum"]||[]).push(o);
     const rest=fehlende().length;
     app.innerHTML=`<h1 style="font-size:22px">${rest?`Noch ${rest} ${nomen(rest,"Gerät","Geräte")}`:"Alles abgebaut"}</h1>
-      <p class="sub">${S.offen.length-rest} von ${S.offen.length} erledigt. Etikett nicht lesbar? Gerät hier antippen.</p>
+      <p class="sub">${alle.length-rest} von ${alle.length} erledigt. Etikett nicht lesbar? Gerät hier antippen.</p>
       ${Object.keys(gr).sort((a,b)=>a.localeCompare(b,"de")).map(k=>`<h2 class="raum">${esc(k)}</h2>`+gr[k].map(o=>{
         const c=o.geraet_inventarnummer, klein=[typName(c),o.mieter].filter(Boolean).map(esc).join(" · ");
         const innen=`<span class="id">${esc(c)}${klein?`<small>${klein}</small>`:""}</span>`;
-        return da.has(c)?`<div class="row fertig"><span class="st s">✓</span>${innen}</div>`
+        return abgebaut(c,m)?`<div class="row fertig"><span class="st s">✓</span>${innen}</div>`
           :`<button class="row" data-code="${esc(c)}" onclick="onScan(this.dataset.code)">${innen}<span class="val">offen</span></button>`;}).join("")).join("")}
       <button class="btn go" onclick="go('scan')">Weiter scannen</button>`;
     return;
@@ -1687,12 +1755,14 @@ async function oeffneBaustellen(){
   for(const p of bekannteProjekte()){
     let l=null;
     if(live) try{ l=(await ruf({aktion:"projekt",projektnummer:p})).offen||[]; await DB.cput("offen:"+p,l); }catch(e){ live=false; }
-    const vomServer=!!l; l=[...(l||await DB.cget("offen:"+p)||[])];
-    const eigene=S.rows.filter(r=>gleich(r.projekt,p)&&!r.geloescht), bis=erledigt()[kern(p)]||0;
-    for(const r of eigene) if(r.modus==="aufbau"&&!(vomServer&&r.status==="synced")&&!l.some(o=>o.geraet_inventarnummer===r.code))
-      l.push({geraet_inventarnummer:r.code,aufbau_datum:r.ts,standort:r.standort,mieter:r.mieter});
-    const weg=new Set(eigene.filter(r=>r.modus==="abbau").map(r=>r.code));
-    l=l.filter(o=>!weg.has(o.geraet_inventarnummer)&&!(bis&&+new Date(o.aufbau_datum||0)<=bis));
+    const frisch=!!l, m=eigenStand(p), bis=erledigt()[kern(p)]||0; l=l||await DB.cget("offen:"+p)||[];
+    // Erledigt ist ein Eintrag nur, wenn der eigene Abbau (oder Wiederaufbau) NACH ihm kam.
+    l=l.filter(o=>{ const {aufbau:auf,abbau:ab}=m.get(o.geraet_inventarnummer)||{};
+      return !(ab&&ab.ts>=kam(o))&&!(auf&&auf.wieder&&auf.wieder>=kam(o)); });
+    for(const [c,{aufbau:auf,abbau:ab}] of m)
+      if(auf&&!(ab&&ab.ts>=auf.ts)&&!(frisch&&auf.status==="synced")&&!l.some(o=>o.geraet_inventarnummer===c))
+        l.push({geraet_inventarnummer:c,aufbau_datum:auf.ts,standort:auf.standort,mieter:auf.mieter});
+    l=l.filter(o=>!(bis&&kam(o)<=bis));
     if(!l.length) continue;
     const seit=Math.min(...l.map(o=>+new Date(o.aufbau_datum||Date.now())));
     liste.push({projekt:p,n:l.length,seit,tage:Math.max(0,Math.floor((Date.now()-seit)/864e5)),
@@ -1737,17 +1807,17 @@ async function kopiereBericht(){
   catch(e){ t.focus(); t.select(); try{ ok=document.execCommand("copy"); }catch(_){} }
   toast(ok?"Text kopiert — in der TT-App einfügen":"Kopieren ging nicht — Text lange antippen");
 }
-function refWert(code){const o=S.offen.find(x=>x.geraet_inventarnummer===code);
-  return o?Number(o.zaehlerstand_start):null;}
-// Mieter des Aufbaus zu einem offenen Gerät (vom Server) — der Abbau erbt ihn.
-function mieterVon(code){const o=S.offen.find(x=>x.geraet_inventarnummer===code);
-  return (o&&o.mieter)||"";}
-// Standort eines (offenen) Geräts, vom Server geladen — für die „Gerät vergessen"-Warnung.
-function standortVon(code){const o=S.offen.find(x=>x.geraet_inventarnummer===code);return o&&o.standort||"";}
+// Offener Aufbau zum Abbau. Beim Aufbau immer null: der alte Stand darf nicht in die neue Runde.
+const zumAbbau=code=>S.cfg.modus==="abbau"?offenBei(code):null;
+function refWert(code){const o=zumAbbau(code); return o?Number(o.zaehlerstand_start):null;}
+// Mieter des Aufbaus zu einem offenen Gerät — der Abbau erbt ihn.
+function mieterVon(code){const o=zumAbbau(code); return (o&&o.mieter)||"";}
+// Standort eines offenen Geräts — für die „Gerät vergessen"-Warnung.
+function standortVon(code){const o=zumAbbau(code);return o&&o.standort||"";}
 const fehltLabel=c=>esc(c)+(standortVon(c)?` (${esc(standortVon(c))})`:"");
 function fehlende(){if(S.cfg.modus!=="abbau")return[];
-  const da=meine().map(r=>r.code);
-  return S.offen.map(o=>o.geraet_inventarnummer).filter(c=>!da.includes(c));}
+  const m=eigenStand();
+  return offeneListe(m).map(o=>o.geraet_inventarnummer).filter(c=>!abgebaut(c,m));}
 function ziffern(s){return s.split("").map(c=>`<d>${c}</d>`).join("")}
 function key(k){
   if(k==="<")S.buf=S.buf.slice(0,-1);
@@ -1786,7 +1856,7 @@ function unplausibel(v,auf,modus,seit){
 async function uebernehmen(){
   const v=parseInt(S.buf,10); if(isNaN(v))return;
   const auf=refWert(S.pending.code);
-  const warn=unplausibel(v,auf,S.cfg.modus,(S.offen.find(o=>o.geraet_inventarnummer===S.pending.code)||{}).aufbau_datum);
+  const warn=unplausibel(v,auf,S.cfg.modus,(zumAbbau(S.pending.code)||{}).aufbau_datum);
   if(warn&&!await bestaetige("Sicher?",warn,"Trotzdem speichern",true)) return;
   // Roadmap #6: Foto-Erinnerung/-Pflicht (Stufe kommt vom Büro/Server).
   if(!S.pending.foto){
@@ -1798,7 +1868,7 @@ async function uebernehmen(){
     geraetetyp_id:S.pending.geraetetyp_id||null,standort:(S.pending.standort||"").trim()||standortVon(S.pending.code)||null,
     notiz:(S.pending.notiz||"").trim()||null,
     projekt:S.cfg.projekt,mieter:(S.pending.mieter||"").trim()||S.cfg.mieter,
-    modus:S.cfg.modus,status:"pending",ts:Date.now()};
+    modus:S.cfg.modus,status:"pending",ts:Date.now(),...(S.pending.wieder?{wieder:S.pending.wieder}:{})};
   if(r.modus==="aufbau"){ S.aktRaum=r.standort||""; merkeRaum(r.standort); }
   S.aktMieter=r.mieter;              // nächstes Gerät erbt den zuletzt genutzten Mieter
   if(auf!=null){r.auf=auf;r.diff=v-auf}
@@ -1848,14 +1918,17 @@ async function korrigiereCode(id){
   const c=ohnePruefziffer(v.trim().replace(/\D/g,""));
   if(!/^\d{6,14}$/.test(c)){toast("Das sieht nicht nach einer Etikettennummer aus");return}
   if(c===r.code) return;
-  if(S.rows.some(x=>x.local_id!==r.local_id&&!x.geloescht&&gleich(x.projekt,r.projekt)&&x.modus===r.modus&&x.code===c)){
+  // Doppelt nur in derselben Runde: liegt ein Abbau bzw. Aufbau dazwischen, sind es zwei.
+  const gleiche=S.rows.filter(x=>x.local_id!==r.local_id&&!x.geloescht&&gleich(x.projekt,r.projekt)&&x.code===c);
+  if(gleiche.some(x=>x.modus===r.modus&&!(r.modus==="aufbau"&&gleich(r.projekt,S.cfg.projekt)&&serverZu(x))
+    &&!gleiche.some(y=>y.modus!==r.modus&&y.ts>Math.min(x.ts,r.ts)&&y.ts<Math.max(x.ts,r.ts)))){
     toast("Schon in der Liste: "+c); return;
   }
   const alt=r.code; r.code=c;
   // Abbau: Aufbau-Stand zur neuen Nummer aus der Offen-Liste ziehen (falls bekannt).
   if(r.modus==="abbau"){
-    const o=(S.offen||[]).find(x=>x.geraet_inventarnummer===c);
-    if(o){ r.auf=o.zaehlerstand_start; r.diff=+(r.wert-o.zaehlerstand_start).toFixed(2); }
+    const o=offenBei(c);
+    if(o&&kam(o)<=r.ts){ r.auf=o.zaehlerstand_start; r.diff=+(r.wert-o.zaehlerstand_start).toFixed(2); }
   }
   if(r.status==="synced") r.status="korrektur";
   await DB.put(r);

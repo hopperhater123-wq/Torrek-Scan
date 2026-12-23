@@ -60,9 +60,12 @@ async function mockFn(ctx, { offen = [] } = {}) {
     let body = {};
     try { body = JSON.parse(route.request().postData() || '{}'); } catch {}
     calls.push(body);
+    // Wie der echte Server: was gerade aufgebaut wurde, steht danach als offen in der Liste.
+    const neu = calls.filter((c, i) => c.aktion === 'erfassen' && c.modus === 'aufbau' && !calls.slice(i).some(x => x.modus === 'abbau' && x.code === c.code))
+      .map(c => ({ geraet_inventarnummer: c.code, zaehlerstand_start: c.kwh, aufbau_datum: c.erfasst_am, standort: c.standort, mieter: c.mieter }));
     const bodies = {
       stammdaten: { typen: [{ id: 't1', bezeichnung: 'Kondenstrockner TK-30' }, { id: 't2', bezeichnung: 'Ventilator V-9' }], bekannt: {} },
-      projekt: { offen },
+      projekt: { offen: [...offen, ...neu] },
       erfassen: { geraet_neu_angelegt: true },
       korrigieren: { ok: true, kwh: body.kwh, code: body.code, kwh_alt: 0, differenz: null },
     };
@@ -1079,6 +1082,135 @@ try {
     const y = await inhalt();
     check('Einsatz: „Alle" nimmt weiterhin die ganze Liste', y.includes('500000000001') && y.includes('500000000003'));
     await ctx.close();
+  }
+
+  // ============ Szenario Z — Runden: dasselbe Gerät im selben Projekt noch einmal ============
+  {
+    const G = '700000000001', P = '2026 033996', T = 864e5;
+    // Kleiner Server mit Runden-Gedächtnis. z = Zeilen, netz = false → Verbindung bricht ab.
+    const starte = async (zeilen = [], eigene = [], cfg = {}, offline = false) => {
+      const ctx = await browser.newContext({ viewport: { width: 420, height: 900 } });
+      const srv = { z: zeilen, netz: true, calls: [], abweisen: null };
+      await ctx.route('**/functions/v1/**', async r => {
+        const b = JSON.parse(r.request().postData() || '{}'); srv.calls.push(b);
+        if (!srv.netz) return r.abort();
+        const antwort = (o, status = 200) => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(o) });
+        const letzte = [...srv.z].reverse().find(x => x.code === b.code);
+        if (b.aktion === 'stammdaten') return antwort({ typen: [], bekannt: { [G]: 't1' } });
+        if (b.aktion === 'projekt') return antwort({ offen: srv.z.filter((x, i) => x.modus === 'aufbau' && !srv.z.slice(i).some(y => y.modus === 'abbau' && y.code === x.code))
+          .map(x => ({ geraet_inventarnummer: x.code, zaehlerstand_start: x.kwh, aufbau_datum: x.erfasst_am, standort: x.standort || null, mieter: null })) });
+        if (srv.abweisen && b.modus === srv.abweisen) return antwort({ fehler: 'kaputt' }, 500);
+        if (letzte && letzte.modus === b.modus) return antwort({ ok: true, doppelt: true });
+        srv.z.push(b);
+        return antwort({ ok: true, differenz: b.modus === 'abbau' ? b.kwh - letzte.kwh : null });
+      });
+      const page = await ctx.newPage();
+      await page.goto(base, { waitUntil: 'load' }); await page.waitForTimeout(2600);
+      await page.evaluate(async ([l, p]) => { for (const x of l) { const r = { local_id: crypto.randomUUID(), projekt: p, mieter: 'M', status: 'synced', wert: 1, ...x }; S.rows.push(r); await DB.put(r); } }, [eigene, P]);
+      if (offline) { srv.netz = false; await ctx.setOffline(true); }
+      await setup(page, { projekt: P, ...cfg }); await onScanScreen(page);
+      return { ctx, page, srv };
+    };
+    const vor = t => Date.now() - t * T, iso = t => new Date(vor(t)).toISOString();
+    const nr = async (page, c = G) => { await page.evaluate(() => { document.getElementById('toast').textContent = ''; }); await tippen(page, c); await page.waitForTimeout(500); };
+    const toast = page => page.$eval('#toast', e => e.textContent);
+    const wert = async (page, kwh) => { for (const z of String(kwh)) await page.click(`.pad button:text-is("${z}")`);
+      await page.click('text=Speichern'); await page.waitForTimeout(150);
+      if (await page.evaluate(() => document.getElementById('dlg').open)) await page.click('#dlgok');
+      await onScanScreen(page); await page.waitForTimeout(300); };
+    const modus = async (page, m) => { await page.evaluate(() => go('setup')); await page.click(`.seg button:has-text("${m}")`); await page.click('text=Loslegen'); await onScanScreen(page); await page.waitForTimeout(200); };
+    const pad = page => page.$('.pad').then(x => !!x);
+    const dialog = page => page.evaluate(() => document.getElementById('dlg').open);
+    const eigene = page => page.evaluate(c => S.rows.filter(r => r.code === c).sort((a, b) => a.ts - b.ts), G);
+
+    { // Zwei volle Runden auf einem Handy, mit Netz
+      const { ctx, page, srv } = await starte();
+      await nr(page); await wert(page, 100);
+      await nr(page);
+      check('Runden: Doppel-Scan im Aufbau wird abgelehnt', /Schon erfasst/.test(await toast(page)) && !await pad(page));
+      await modus(page, 'Abbau'); await nr(page); await wert(page, 150);
+      await nr(page);
+      check('Runden: Doppel-Scan im Abbau wird abgelehnt', /Schon erfasst/.test(await toast(page)) && !await pad(page));
+      await modus(page, 'Aufbau'); await nr(page);
+      check('Runden: zweiter Aufbau geht, ohne alten Startstand', await pad(page) && !/Aufbau-Stand/.test(await page.textContent('#app')));
+      await wert(page, 200);
+      const a2 = (await eigene(page))[2];
+      check('Runden: zweiter Aufbau kommt an, ohne falsche Differenz', srv.z.length === 3 && a2.status === 'synced' && a2.diff == null && !!srv.z[2].wieder);
+      await nr(page);
+      check('Runden: Doppel-Scan in Runde 2 wird abgelehnt', /Schon erfasst/.test(await toast(page)) && !await pad(page));
+      await modus(page, 'Abbau');
+      check('Runden: Gerät gilt wieder als offen', await page.evaluate(() => fehlende().length) === 1);
+      await page.click('.fehltbtn');
+      check('Runden: Abhakliste zeigt es als offen', await page.$(`button.row[data-code="${G}"]`) !== null && await page.$('.row.fertig') === null);
+      await page.click('text=Weiter scannen'); await nr(page);
+      check('Runden: zweiter Abbau zeigt den neuen Startstand', /Aufbau-Stand: 200/.test(await page.textContent('#app')));
+      await wert(page, 260);
+      check('Runden: Differenz aus Runde 2', (await eigene(page))[3].diff === 60 && srv.z.length === 4);
+      check('Runden: danach fehlt nichts mehr', await page.evaluate(() => fehlende().length) === 0);
+      await ctx.close();
+    }
+    { // Kollege hat abgebaut: vor dem Start / während ich scanne / sein Gerät steht noch
+      const ich = [{ code: G, modus: 'aufbau', ts: vor(30) }], auf = { code: G, modus: 'aufbau', kwh: 1, erfasst_am: iso(30) };
+      let { ctx, page, srv } = await starte([auf, { code: G, modus: 'abbau', kwh: 5, erfasst_am: iso(20) }], ich);
+      await nr(page);
+      check('Kollege hat abgebaut: Wiederaufbau geht sofort', await pad(page));
+      await ctx.close();
+      ({ ctx, page, srv } = await starte([auf], ich));
+      await nr(page);
+      check('Steht noch: „Schon erfasst" mit Datum', /Schon erfasst am/.test(await toast(page)) && !await pad(page));
+      srv.z.push({ code: G, modus: 'abbau', kwh: 5, erfasst_am: iso(0) });
+      await nr(page);
+      check('Kollege baut währenddessen ab: App fragt nach und lässt zu', await pad(page));
+      await ctx.close();
+      ({ ctx, page, srv } = await starte([auf]));
+      await nr(page);
+      check('Gerät vom Kollegen steht noch: „Schon erfasst"', /Schon erfasst/.test(await toast(page)) && !await pad(page));
+      await ctx.close();
+    }
+    { // Ohne Netz: fragen statt blocken, Abbau danach gegen den eigenen neuen Aufbau
+      const { ctx, page, srv } = await starte([], [{ code: G, modus: 'aufbau', ts: vor(30) }], {}, true);
+      await nr(page);
+      check('Ohne Netz: App fragt, ob schon abgebaut wurde', await dialog(page) && /Schon abgebaut\?/.test(await page.textContent('#dlgtitel')));
+      await page.click('#dlg button:has-text("Abbrechen")'); await page.waitForTimeout(300);
+      check('Ohne Netz: „Abbrechen" nimmt nichts auf', !await pad(page) && (await eigene(page)).length === 1);
+      await nr(page); await page.click('#dlgok'); await page.waitForTimeout(400);
+      if (await page.$('.typen')) { await page.click('.typen .unk'); await page.waitForTimeout(300); }   // ohne Netz ist der Typ unbekannt
+      check('Ohne Netz: „Ja" führt zum Zählerstand', await pad(page));
+      await wert(page, 300);
+      await nr(page);
+      check('Ohne Netz: Aufbau von heute wird ohne Rückfrage abgelehnt', !await dialog(page) && /Schon erfasst/.test(await toast(page)));
+      await modus(page, 'Abbau'); await nr(page); if (await page.$('.typen')) await page.click('.typen .unk'); await wert(page, 340);
+      check('Ohne Netz: Abbau rechnet gegen den neuen Aufbau', (await eigene(page))[2].diff === 40);
+      await page.evaluate(() => go('setup')); await page.click('text=Offene Baustellen'); await page.waitForTimeout(400);
+      check('Baustellen: nach Runde 2 steht nichts mehr', /Nichts offen/.test(await page.textContent('#app')));
+      await ctx.close();
+    }
+    { // Offene Baustellen: eigener Abbau aus Runde 1 verdeckt Runde 2 nicht
+      const { ctx, page } = await starte([], [{ code: G, modus: 'aufbau', ts: vor(30) }, { code: G, modus: 'abbau', ts: vor(20) }, { code: G, modus: 'aufbau', ts: vor(3), status: 'pending' }], {}, true);
+      await page.evaluate(() => go('setup')); await page.click('text=Offene Baustellen'); await page.waitForSelector('.arow');
+      check('Baustellen: Wiederaufbau zählt mit neuer Standzeit', /3 Tage.*1 Gerät/.test((await page.textContent('.arow')).replace(/\s+/g, ' ')));
+      await ctx.close();
+    }
+    { // Warteschlange: hängt der Abbau, wartet der Aufbau danach
+      const { ctx, page, srv } = await starte([{ code: G, modus: 'aufbau', kwh: 1, erfasst_am: iso(30) }],
+        [{ code: G, modus: 'aufbau', ts: vor(30) }, { code: G, modus: 'abbau', ts: vor(2), status: 'pending', wert: 9 }, { code: G, modus: 'aufbau', ts: vor(1), status: 'pending', wert: 9 }], {}, true);
+      await ctx.setOffline(false); srv.netz = true; srv.abweisen = 'abbau'; srv.calls.length = 0;
+      await page.evaluate(() => syncen()); await page.waitForTimeout(300);
+      check('Senden: hängt der Abbau, geht der Aufbau danach nicht raus', srv.z.length === 1 && !srv.calls.some(c => c.modus === 'aufbau'));
+      srv.abweisen = null; await page.evaluate(() => syncen()); await page.waitForTimeout(300);
+      check('Senden: danach kommen beide an', srv.z.map(x => x.modus).join() === 'aufbau,abbau,aufbau' && !await page.evaluate(() => S.rows.some(wartet)));
+      await ctx.close();
+    }
+    { // Nummer korrigieren: Doppel zählt je Runde
+      const H = '700000000002';
+      const { ctx, page } = await starte([], [{ code: G, modus: 'aufbau', ts: vor(30) }, { code: G, modus: 'abbau', ts: vor(20) }, { local_id: 'falsch', code: H, modus: 'aufbau', ts: vor(1), status: 'pending' },
+        { local_id: 'dritte', code: '700000000003', modus: 'aufbau', ts: vor(0.5), status: 'pending' }], {}, true);
+      const korr = async id => { page.evaluate(id => { korrigiereCode(id); }, id); await page.waitForSelector('#dlgin'); await page.fill('#dlgin', G); await page.click('#dlgok'); await page.waitForTimeout(300);
+        return page.evaluate(id => S.rows.find(r => r.local_id === id).code, id); };
+      check('Korrektur: Nummer aus abgeschlossener Runde ist erlaubt', await korr('falsch') === G);
+      check('Korrektur: Doppel in derselben Runde bleibt gesperrt', await korr('dritte') === '700000000003');
+      await ctx.close();
+    }
   }
 
 } catch (e) {
